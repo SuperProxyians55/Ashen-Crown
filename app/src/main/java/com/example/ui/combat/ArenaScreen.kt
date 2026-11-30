@@ -15,32 +15,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.LocalDrink
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsMartialArts
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -72,11 +61,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BossDefinition
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
 import com.example.data.model.WeatherType
+import com.example.audio.AudioCue
+import com.example.audio.SoundManager
+import com.example.ui.components.WeatherFilterOverlay
+import com.example.ui.viewmodel.BossViewModel
 import com.example.ui.viewmodel.CombatActionType
 import com.example.ui.viewmodel.StaminaViewModel
 import com.example.ui.theme.AshenBone
@@ -85,13 +77,12 @@ import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CrimsonBlood
 import com.example.ui.theme.IronSurface
 import com.example.ui.theme.MistCyan
-import com.example.ui.theme.MutedParchment
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PhantomGold
-import com.example.ui.theme.PoiseAmber
-import com.example.ui.theme.StaminaEmerald
 import com.example.ui.theme.StormIndigo
 import com.example.ui.theme.TarnishedGold
+import com.example.weather.EnvironmentalCondition
+import com.example.weather.WeatherState
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -103,23 +94,26 @@ fun ArenaScreen(
     weather: WeatherType,
     hasPhantomAlly: Boolean,
     staminaViewModel: StaminaViewModel,
+    bossViewModel: BossViewModel,
+    weatherState: WeatherState = WeatherState(condition = EnvironmentalCondition.fromWeatherType(weather)),
+    soundManager: SoundManager? = null,
     onCombatCompleted: (victory: Boolean, earnedEmbers: Long, peakCombo: Int, staggersLanded: Int) -> Unit,
     onExitArena: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
-    val staminaState by staminaViewModel.staminaState.collectAsStateWithLifecycle()
-    val comboState by staminaViewModel.comboState.collectAsStateWithLifecycle()
-    var state by remember(boss.id, weather) {
+    var encounterAttempt by remember(boss.id, weather) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var state by remember(boss.id, weather, encounterAttempt) {
         mutableStateOf(CombatEngine.createInitialState(profile, boss, weather, hasPhantomAlly))
     }
-    var outcomeRecorded by remember(boss.id, weather) { mutableStateOf(false) }
+    var outcomeRecorded by remember(boss.id, weather, encounterAttempt) { mutableStateOf(false) }
 
     val dispatchLightAttack = {
         if (!state.combatEnded && (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)) {
             val allowed = staminaViewModel.performComboAttack(CombatActionType.LIGHT_ATTACK)
             val updatedStam = staminaViewModel.staminaState.value.currentStamina
             val updatedCombo = staminaViewModel.comboState.value
+            if (allowed) soundManager?.playCue(AudioCue.LIGHT_ATTACK)
             state = if (allowed) {
                 CombatEngine.triggerLightAttack(state.copy(playerStamina = Float.MAX_VALUE), profile)
                     .copy(
@@ -139,6 +133,7 @@ fun ArenaScreen(
             val allowed = staminaViewModel.performComboAttack(CombatActionType.HEAVY_ATTACK)
             val updatedStam = staminaViewModel.staminaState.value.currentStamina
             val updatedCombo = staminaViewModel.comboState.value
+            if (allowed) soundManager?.playCue(AudioCue.HEAVY_ATTACK)
             state = if (allowed) {
                 CombatEngine.triggerHeavyAttack(state.copy(playerStamina = Float.MAX_VALUE), profile)
                     .copy(
@@ -157,11 +152,35 @@ fun ArenaScreen(
         if (!state.combatEnded && state.actionState != PlayerActionState.DODGE_ROLL && state.actionState != PlayerActionState.HIT_STUN) {
             val allowed = staminaViewModel.consumeStamina(CombatActionType.DODGE_ROLL)
             val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            if (allowed) soundManager?.playCue(AudioCue.DODGE_ROLL)
             state = if (allowed) {
                 CombatEngine.triggerDodge(state.copy(playerStamina = Float.MAX_VALUE), profile)
                     .copy(playerStamina = updatedStam)
             } else {
                 CombatEngine.triggerDodge(state.copy(playerStamina = 0f), profile)
+                    .copy(playerStamina = updatedStam)
+            }
+        }
+    }
+
+    val dispatchDash = {
+        if (!state.combatEnded &&
+            state.actionState != PlayerActionState.DODGE_ROLL &&
+            state.actionState != PlayerActionState.DASH &&
+            state.actionState != PlayerActionState.HIT_STUN
+        ) {
+            val allowed = staminaViewModel.performDash()
+            val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            val iFrameTime = staminaViewModel.staminaState.value.iFrameRemaining
+            if (allowed) soundManager?.playCue(AudioCue.DODGE_ROLL)
+            state = if (allowed) {
+                CombatEngine.triggerDash(state.copy(playerStamina = Float.MAX_VALUE), profile)
+                    .copy(
+                        playerStamina = updatedStam,
+                        iFrameTimer = maxOf(state.iFrameTimer, iFrameTime)
+                    )
+            } else {
+                CombatEngine.triggerDash(state.copy(playerStamina = 0f), profile)
                     .copy(playerStamina = updatedStam)
             }
         }
@@ -181,10 +200,12 @@ fun ArenaScreen(
         focusRequester.requestFocus()
     }
 
-    // Real-time 60fps combat loop powered by StaminaViewModel
-    LaunchedEffect(boss.id, weather) {
+    // Real-time 60fps combat loop powered by StaminaViewModel and BossViewModel
+    LaunchedEffect(boss.id, weather, encounterAttempt) {
         staminaViewModel.stopAutoRegenLoop()
         staminaViewModel.resetForEncounter(profile, weather)
+        bossViewModel.initializeEncounter(boss)
+        soundManager?.playCue(AudioCue.BOSS_ENCOUNTER)
         var lastTime = withFrameNanos { it }
         while (!state.combatEnded) {
             val now = withFrameNanos { it }
@@ -212,9 +233,11 @@ fun ArenaScreen(
             if (stepped.playerStamina < preStepStamina) {
                 val guardDrain = preStepStamina - stepped.playerStamina
                 staminaViewModel.consumeStamina(CombatActionType.GUARD_BLOCK, customCost = guardDrain)
+                soundManager?.playCue(AudioCue.GUARD_PARRY)
             }
             if (stepped.actionState == PlayerActionState.HIT_STUN && preActionState != PlayerActionState.HIT_STUN) {
                 staminaViewModel.breakCombo()
+                soundManager?.playCue(AudioCue.PLAYER_HIT)
             }
             val latestStamina = staminaViewModel.staminaState.value
             val latestCombo = staminaViewModel.comboState.value
@@ -225,6 +248,15 @@ fun ArenaScreen(
                 comboDecayTimer = latestCombo.decayRemaining,
                 peakComboReached = maxOf(stepped.peakComboReached, latestCombo.peakMultiplier.toInt())
             )
+            bossViewModel.syncFromCombatState(
+                boss = boss,
+                bossHp = stepped.bossHp,
+                bossMaxHp = stepped.bossMaxHp,
+                bossPoise = stepped.bossPoise,
+                bossMaxPoise = stepped.bossMaxPoise,
+                bossAiState = stepped.bossState,
+                isPhaseTwo = stepped.bossPhaseTwo
+            )
         }
     }
 
@@ -232,6 +264,9 @@ fun ArenaScreen(
     LaunchedEffect(state.combatEnded) {
         if (state.combatEnded && !outcomeRecorded) {
             outcomeRecorded = true
+            if (state.victory) {
+                soundManager?.playCue(AudioCue.BOSS_DEFEAT)
+            }
             val earned = if (state.victory) {
                 (boss.rewardEmbers * (1f + (state.peakComboReached - 1) * 0.1f)).toLong()
             } else {
@@ -271,6 +306,9 @@ fun ArenaScreen(
                             }
                             KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_SPACE -> {
                                 dispatchDodge(); true
+                            }
+                            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> {
+                                dispatchDash(); true
                             }
                             KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_L -> {
                                 state = CombatEngine.setGuard(state, true); true
@@ -390,7 +428,7 @@ fun ArenaScreen(
             // Player Knight
             val px = state.playerX * scaleX + shakeX
             val py = groundY + shakeY
-            val isDodging = state.actionState == PlayerActionState.DODGE_ROLL
+            val isDodging = state.actionState == PlayerActionState.DODGE_ROLL || state.actionState == PlayerActionState.DASH
             val knightAlpha = if (state.iFrameTimer > 0f) 0.52f else 1f
 
             // Knight shadow
@@ -400,13 +438,22 @@ fun ArenaScreen(
                 size = Size(64f, 16f)
             )
 
-            // Dodge ghost trail
+            // Dodge / Dash ghost trail
             if (isDodging) {
+                val isDash = state.actionState == PlayerActionState.DASH
+                val trailColor = if (isDash) StormIndigo.copy(alpha = 0.45f) else MistCyan.copy(alpha = 0.3f)
                 drawCircle(
-                    color = MistCyan.copy(alpha = 0.3f),
-                    radius = 42f,
-                    center = Offset(px - state.playerFacing * 28f, py - 48f)
+                    color = trailColor,
+                    radius = if (isDash) 52f else 42f,
+                    center = Offset(px - state.playerFacing * (if (isDash) 36f else 28f), py - 48f)
                 )
+                if (isDash) {
+                    drawCircle(
+                        color = BrightEmber.copy(alpha = 0.35f),
+                        radius = 38f,
+                        center = Offset(px - state.playerFacing * 64f, py - 48f)
+                    )
+                }
             }
 
             // Knight torso & cloak
@@ -589,234 +636,33 @@ fun ArenaScreen(
             }
         }
 
-        // Floating Damage Numbers Layer
-        Box(modifier = Modifier.fillMaxSize()) {
-            state.floatingTexts.forEach { ft ->
-                val xFrac = (ft.x / state.arenaWidth).coerceIn(0.08f, 0.92f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    Text(
-                        text = ft.text,
-                        style = if (ft.isCritical) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-                        color = when {
-                            ft.isPlayerHit -> CrimsonBlood
-                            ft.isCritical -> BrightEmber
-                            else -> AshenBone
-                        },
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(
-                                start = (xFrac * 300).dp,
-                                top = (ft.y * 520).dp
-                            )
-                    )
-                }
-            }
-        }
+        // Floating Combat Text System Overlay (Damage Numbers & Critical Hits)
+        FloatingCombatTextOverlay(
+            floatingTexts = state.floatingTexts,
+            arenaWidth = state.arenaWidth
+        )
 
-        // Top Boss & Weather HUD
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+        // Dynamic Weather Atmospheric Filter Layer
+        WeatherFilterOverlay(
+            weatherState = weatherState,
+            particleOpacityScale = 0.70f
+        )
+
+        // Real-time Combat HUD Overlay (Boss Health, Combo Multipliers, Player HP, Stamina Bar & Controls)
+        CombatHudOverlay(
+            staminaViewModel = staminaViewModel,
+            bossViewModel = bossViewModel,
+            weatherState = weatherState,
+            playerHp = state.playerHp,
+            playerMaxHp = state.playerMaxHp,
+            flaskCharges = state.flaskCharges,
+            combatEnded = state.combatEnded,
+            onExitArena = onExitArena,
+            onHealClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                state = CombatEngine.triggerHeal(state, profile)
+            }
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onExitArena,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(IronSurface.copy(alpha = 0.8f), CircleShape)
-                        .testTag("arena_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Retreat from Arena",
-                        tint = AshenBone
-                    )
-                }
-
-                Surface(
-                    color = IronSurface.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.border(1.dp, CharcoalBorder, RoundedCornerShape(20.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bolt,
-                            contentDescription = "Weather",
-                            tint = TarnishedGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = weather.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AshenBone
-                        )
-                    }
-                }
-
-                // Combo Multiplier Pill
-                Surface(
-                    color = if (comboState.damageMultiplier >= 1.75f) BrightEmber.copy(alpha = 0.22f) else IronSurface.copy(alpha = 0.88f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .border(
-                            1.dp,
-                            if (comboState.damageMultiplier >= 1.75f) BrightEmber else CharcoalBorder,
-                            RoundedCornerShape(12.dp)
-                        )
-                        .testTag("arena_combo_pill")
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = String.format(java.util.Locale.US, "%.2fx COMBO", comboState.damageMultiplier),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (comboState.damageMultiplier >= 1.75f) BrightEmber else TarnishedGold
-                        )
-                        if (comboState.isComboActive) {
-                            Text(
-                                text = buildString {
-                                    append(comboState.sequenceNotation())
-                                    comboState.activeChainName?.let { append(" • $it") }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AshenBone
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            LinearProgressIndicator(
-                                progress = { comboState.decayProgress },
-                                modifier = Modifier
-                                    .width(86.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
-                                color = BrightEmber,
-                                trackColor = ObsidianBg
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Boss Name & Health / Poise Bars
-            Text(
-                text = "${boss.name}, ${boss.title}" + if (state.bossPhaseTwo) " • PHASE II" else "",
-                style = MaterialTheme.typography.titleMedium,
-                color = AshenBone
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { (state.bossHp / state.bossMaxHp).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp)),
-                color = CrimsonBlood,
-                trackColor = IronSurface
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { (state.bossPoise / state.bossMaxPoise).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth(0.55f)
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = PoiseAmber,
-                trackColor = IronSurface
-            )
-        }
-
-        // Bottom Player Vitals & Soulslike Controls
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            // Player HP & Stamina
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "HP ${state.playerHp.toInt()}/${state.playerMaxHp.toInt()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AshenBone
-                    )
-                    LinearProgressIndicator(
-                        progress = { (state.playerHp / state.playerMaxHp).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(9.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = CrimsonBlood,
-                        trackColor = IronSurface
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = if (staminaState.isExhausted) {
-                            "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()} • EXHAUSTED"
-                        } else {
-                            "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (staminaState.isExhausted) PoiseAmber else MutedParchment
-                    )
-                    LinearProgressIndicator(
-                        progress = { staminaState.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = if (staminaState.isExhausted) PoiseAmber else StaminaEmerald,
-                        trackColor = IronSurface
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                // Crimson Vial Button
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        state = CombatEngine.triggerHeal(state, profile)
-                    },
-                    enabled = state.flaskCharges > 0 && !state.combatEnded,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CrimsonBlood.copy(alpha = 0.85f),
-                        contentColor = AshenBone
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .height(52.dp)
-                        .testTag("arena_heal_button")
-                ) {
-                    Icon(Icons.Filled.LocalDrink, contentDescription = "Drink Crimson Vial", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Vial (${state.flaskCharges})", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
             Spacer(modifier = Modifier.height(12.dp))
 
             // Tactile Soulslike Touch Controls (Left: Move + Guard | Right: Dodge + Light + Heavy)
@@ -865,6 +711,15 @@ fun ArenaScreen(
                     ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         dispatchDodge()
+                    }
+                    ActionCombatButton(
+                        label = "DASH",
+                        containerColor = StormIndigo.copy(alpha = 0.35f),
+                        borderColor = StormIndigo,
+                        testTag = "arena_dash_button"
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        dispatchDash()
                     }
                     ActionCombatButton(
                         label = "LIGHT",
@@ -958,8 +813,7 @@ fun ArenaScreen(
                         Button(
                             onClick = {
                                 outcomeRecorded = false
-                                staminaViewModel.resetForEncounter(profile, weather)
-                                state = CombatEngine.createInitialState(profile, boss, weather, hasPhantomAlly)
+                                encounterAttempt += 1
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TarnishedGold,

@@ -21,3 +21,7 @@ val PoiseAmber = Color(0xFFD9842B)
 val StormIndigo = Color(0xFF5D76B8)
 val MistCyan = Color(0xFF57B4C4)
 val PhantomGold = Color(0xFFE6C875)
+
+val RainCrimsonTint = Color(0xFF8C2832)
+val FogMistTint = Color(0xFF8BB8C7)
+val StormOverlayTint = Color(0xFF4764B5)

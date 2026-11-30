@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioCue
 import com.example.data.firebase.AshenRepository
 import com.example.data.firebase.ProgressionRepository
 import com.example.data.model.BeaconStatus
@@ -18,6 +19,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
 import com.example.data.model.WeatherType
 import com.example.data.quest.QuestGenerator
+import com.example.weather.WeatherManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,16 +46,27 @@ class GameViewModel(
     defaultDisplayName: String?
 ) : ViewModel() {
 
-    private val _worldWeather = MutableStateFlow(WeatherType.ASHFALL)
-    val worldWeather: StateFlow<WeatherType> = _worldWeather.asStateFlow()
+    val weatherManager: WeatherManager = WeatherManager()
+
+    val worldWeather: StateFlow<WeatherType> = weatherManager.weatherState
+        .map { it.weatherType }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = weatherManager.weatherState.value.weatherType
+        )
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents = _toastEvents.asSharedFlow()
+
+    private val _audioCueEvents = MutableSharedFlow<AudioCue>(extraBufferCapacity = 4)
+    val audioCueEvents = _audioCueEvents.asSharedFlow()
 
     private val _isMutating = MutableStateFlow(false)
     val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
 
     init {
+        weatherManager.startSimulationLoop(viewModelScope)
         viewModelScope.launch {
             progressionRepository.createOrInitializePlayerStats(defaultDisplayName)
                 .onFailure { err ->
@@ -65,8 +78,12 @@ class GameViewModel(
     val profileState: StateFlow<UiState<UserProfile>> = progressionRepository.observePlayerStats(currentUserId)
         .map<UserProfile?, UiState<UserProfile>> { profile ->
             if (profile != null) {
-                if (profile.preferredWeatherEnum() != PreferredWeather.AUTO) {
-                    _worldWeather.value = WeatherType.valueOf(profile.preferredWeatherEnum().name)
+                val pref = profile.preferredWeatherEnum()
+                if (pref != PreferredWeather.AUTO) {
+                    weatherManager.setAutoCycle(false)
+                    weatherManager.syncFromWeatherType(WeatherType.valueOf(pref.name))
+                } else {
+                    weatherManager.setAutoCycle(true)
                 }
                 UiState.Success(profile)
             } else {
@@ -157,9 +174,7 @@ class GameViewModel(
         )
 
     fun cycleWeather() {
-        val entries = WeatherType.entries
-        val next = entries[(entries.indexOf(_worldWeather.value) + 1) % entries.size]
-        _worldWeather.value = next
+        weatherManager.cycleCondition()
     }
 
     fun customizeKnight(
@@ -263,7 +278,7 @@ class GameViewModel(
             _isMutating.value = true
             progressionRepository.generateAndStoreQuest(
                 archetype = archetype,
-                activeWeather = _worldWeather.value
+                activeWeather = worldWeather.value
             )
                 .onSuccess { generated ->
                     val kind = if (generated.objectiveEnum().isFetchTask()) "Fetch" else "Defeat"
@@ -278,7 +293,10 @@ class GameViewModel(
         viewModelScope.launch {
             _isMutating.value = true
             progressionRepository.deliverFetchQuestItem(quest, ownedItem)
-                .onSuccess { _toastEvents.tryEmit("Delivered ${ownedItem.itemName} toward contract.") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Delivered ${ownedItem.itemName} toward contract.")
+                    _audioCueEvents.tryEmit(AudioCue.QUEST_COMPLETE)
+                }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Could not deliver item.") }
             _isMutating.value = false
         }
@@ -298,7 +316,10 @@ class GameViewModel(
         viewModelScope.launch {
             _isMutating.value = true
             progressionRepository.claimQuestReward(profile, quest)
-                .onSuccess { _toastEvents.tryEmit("Claimed +${quest.rewardEmbers} Embers!") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Claimed +${quest.rewardEmbers} Embers!")
+                    _audioCueEvents.tryEmit(AudioCue.QUEST_COMPLETE)
+                }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to claim reward.") }
             _isMutating.value = false
         }
@@ -307,7 +328,7 @@ class GameViewModel(
     fun buyItem(profile: UserProfile, item: MarketCatalogItem, existing: InventoryItem?) {
         val (price, demand) = GameCatalog.computeReactiveMarketPrice(
             item = item,
-            activeWeather = _worldWeather.value,
+            activeWeather = worldWeather.value,
             totalKills = profile.totalBossKills.toInt()
         )
         if (profile.embers < price) {
@@ -330,7 +351,7 @@ class GameViewModel(
         }
         val (price, demand) = GameCatalog.computeReactiveMarketPrice(
             item = item,
-            activeWeather = _worldWeather.value,
+            activeWeather = worldWeather.value,
             totalKills = profile.totalBossKills.toInt()
         )
         val sellPrice = (price * 0.85f).toInt().coerceAtLeast(15)
@@ -356,7 +377,7 @@ class GameViewModel(
     fun postBeacon(profile: UserProfile, bossId: String) {
         viewModelScope.launch {
             _isMutating.value = true
-            coopRepository.postCoopBeacon(profile, bossId, _worldWeather.value)
+            coopRepository.postCoopBeacon(profile, bossId, worldWeather.value)
                 .onSuccess { _toastEvents.tryEmit("Co-op Summon Sign inscribed.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to post beacon.") }
             _isMutating.value = false
@@ -409,6 +430,11 @@ class GameViewModel(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        weatherManager.stopSimulationLoop()
+        super.onCleared()
     }
 
     private companion object {

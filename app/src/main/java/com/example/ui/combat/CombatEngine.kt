@@ -13,6 +13,7 @@ enum class PlayerActionState {
     LIGHT_ATTACK,
     HEAVY_ATTACK,
     DODGE_ROLL,
+    DASH,
     GUARDING,
     HEALING,
     HIT_STUN
@@ -27,6 +28,17 @@ enum class BossAIState {
     DEFEATED
 }
 
+enum class CombatTextType {
+    DAMAGE,
+    CRITICAL_HIT,
+    PLAYER_HIT,
+    BLOCKED,
+    PARRY,
+    EVADED,
+    HEAL,
+    STATUS
+}
+
 data class FloatingDamageText(
     val id: Long,
     val x: Float,
@@ -34,7 +46,19 @@ data class FloatingDamageText(
     val text: String,
     val isCritical: Boolean,
     val isPlayerHit: Boolean,
-    val life: Float = 0.9f
+    val life: Float = 0.95f,
+    val maxLife: Float = 0.95f,
+    val velocityX: Float = 0f,
+    val textType: CombatTextType = when {
+        isCritical -> CombatTextType.CRITICAL_HIT
+        isPlayerHit -> CombatTextType.PLAYER_HIT
+        text.startsWith("+") -> CombatTextType.HEAL
+        text.contains("PARRY") -> CombatTextType.PARRY
+        text.contains("BLOCK") -> CombatTextType.BLOCKED
+        text.contains("DODGE") || text.contains("EVADE") -> CombatTextType.EVADED
+        text.contains("STAGGER") || text.contains("PHASE") -> CombatTextType.STATUS
+        else -> CombatTextType.DAMAGE
+    }
 )
 
 data class WeatherParticle(
@@ -175,7 +199,7 @@ object CombatEngine {
 
     fun triggerDodge(state: CombatState, profile: UserProfile): CombatState {
         if (state.combatEnded) return state
-        if (state.actionState == PlayerActionState.DODGE_ROLL || state.actionState == PlayerActionState.HIT_STUN) return state
+        if (state.actionState == PlayerActionState.DODGE_ROLL || state.actionState == PlayerActionState.DASH || state.actionState == PlayerActionState.HIT_STUN) return state
         val cost = 20f
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "EXHAUSTED", false, isPlayerHit = true)
@@ -188,6 +212,26 @@ object CombatEngine {
             actionState = PlayerActionState.DODGE_ROLL,
             actionTimer = 0.40f,
             actionDuration = 0.40f,
+            iFrameTimer = iFrameDur,
+            playerFacing = dir
+        )
+    }
+
+    fun triggerDash(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded) return state
+        if (state.actionState == PlayerActionState.DODGE_ROLL || state.actionState == PlayerActionState.DASH || state.actionState == PlayerActionState.HIT_STUN) return state
+        val cost = 36f
+        if (state.playerStamina < cost) {
+            return addFloatingText(state, state.playerX, 0.52f, "EXHAUSTED", false, isPlayerHit = true)
+        }
+        val iFrameDur = if ("mist_phantom" in profile.unlockedSkills) 0.65f else 0.52f
+        val dir = if (abs(state.moveInput) > 0.1f) (if (state.moveInput > 0f) 1f else -1f) else -state.playerFacing
+        return state.copy(
+            playerStamina = state.playerStamina - cost,
+            staminaRegenDelay = 0.65f,
+            actionState = PlayerActionState.DASH,
+            actionTimer = 0.42f,
+            actionDuration = 0.42f,
             iFrameTimer = iFrameDur,
             playerFacing = dir
         )
@@ -264,11 +308,15 @@ object CombatEngine {
             }
         )
 
-        // Update floating text lifetimes
+        // Update floating text lifetimes and movement
         s = s.copy(
             floatingTexts = s.floatingTexts.mapNotNull { ft ->
                 val rem = ft.life - dt
-                if (rem <= 0f) null else ft.copy(y = ft.y - dt * 0.08f, life = rem)
+                if (rem <= 0f) null else ft.copy(
+                    x = ft.x + ft.velocityX * dt * 45f,
+                    y = ft.y - dt * 0.10f,
+                    life = rem
+                )
             }
         )
 
@@ -313,6 +361,9 @@ object CombatEngine {
             PlayerActionState.DODGE_ROLL -> {
                 pX += pFacing * 470f * dt
             }
+            PlayerActionState.DASH -> {
+                pX += pFacing * 640f * dt
+            }
             PlayerActionState.LIGHT_ATTACK, PlayerActionState.HEAVY_ATTACK -> {
                 val progress = 1f - (s.actionTimer / max(0.01f, s.actionDuration))
                 if (progress in 0.35f..0.72f && !s.attackDidConnect) {
@@ -328,8 +379,14 @@ object CombatEngine {
                         val weatherHeavyBonus = if (isHeavy && weather == WeatherType.THUNDERSTORM) 1.18f else weather.damageMult
                         val dmg = (baseAtk * weaponFactor * s.comboMultiplier * staggerBonus * weatherHeavyBonus).coerceAtLeast(10f)
 
+                        val isStaggerCrit = s.bossState == BossAIState.STAGGERED
+                        val isComboCrit = s.comboMultiplier >= 1.75f
+                        val isCrit = isHeavy || isStaggerCrit || isComboCrit
+                        val critMultiplier = if (isCrit) 1.35f else 1.0f
+                        val finalDmg = (dmg * critMultiplier).coerceAtLeast(10f)
+
                         val poiseDmg = profile.weaponEnum().poiseDamage * (if (isHeavy) 1.65f else 0.75f)
-                        val newBossHp = max(0f, s.bossHp - dmg)
+                        val newBossHp = max(0f, s.bossHp - finalDmg)
                         var newBossPoise = max(0f, s.bossPoise - poiseDmg)
                         var nextBossState = s.bossState
                         var nextBossTimer = s.bossTimer
@@ -340,7 +397,7 @@ object CombatEngine {
                             nextBossTimer = 2.4f
                             newBossPoise = s.bossMaxPoise
                             staggers += 1
-                            s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false)
+                            s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false, type = CombatTextType.STATUS)
                         }
 
                         val nextCombo = if (externalCombo) {
@@ -362,15 +419,16 @@ object CombatEngine {
                             comboDecayTimer = nextDecay,
                             peakComboReached = nextPeak,
                             attackDidConnect = true,
-                            screenShake = if (isHeavy) 12f else 5f
+                            screenShake = if (isCrit) 14f else 5f
                         )
                         s = addFloatingText(
-                            s,
-                            s.bossX + (Random.nextFloat() - 0.5f) * 35f,
-                            0.38f,
-                            "${dmg.toInt()}",
-                            isCritical = isHeavy || s.bossState == BossAIState.STAGGERED,
-                            isPlayerHit = false
+                            state = s,
+                            x = s.bossX + (Random.nextFloat() - 0.5f) * 35f,
+                            yNorm = 0.38f,
+                            text = if (isCrit) "CRIT! ${finalDmg.toInt()}" else "${finalDmg.toInt()}",
+                            isCritical = isCrit,
+                            isPlayerHit = false,
+                            type = if (isCrit) CombatTextType.CRITICAL_HIT else CombatTextType.DAMAGE
                         )
                     } else {
                         s = s.copy(attackDidConnect = true)
@@ -461,7 +519,8 @@ object CombatEngine {
                     val strikeReach = if (bAtkIdx == 2 && s.bossPhaseTwo) 185f else 148f
                     if (abs(s.playerX - bX) <= strikeReach) {
                         if (s.iFrameTimer > 0f) {
-                            s = addFloatingText(s, s.playerX, 0.42f, "DODGED!", true, isPlayerHit = false)
+                            val evLabel = if (s.actionState == PlayerActionState.DASH) "DASH EVADE!" else "DODGED!"
+                            s = addFloatingText(s, s.playerX, 0.42f, evLabel, true, isPlayerHit = false)
                         } else if (s.parryWindowTimer > 0f) {
                             // Perfect Parry!
                             val poiseShock = if ("iron_riposte" in profile.unlockedSkills) 75f else 48f
@@ -543,25 +602,42 @@ object CombatEngine {
         return s
     }
 
-    private fun addFloatingText(
+    fun addFloatingText(
         state: CombatState,
         x: Float,
         yNorm: Float,
         text: String,
         isCritical: Boolean,
-        isPlayerHit: Boolean
+        isPlayerHit: Boolean,
+        type: CombatTextType? = null
     ): CombatState {
         val nextId = state.nextTextId + 1
+        val computedType = type ?: when {
+            isCritical -> CombatTextType.CRITICAL_HIT
+            isPlayerHit -> CombatTextType.PLAYER_HIT
+            text.startsWith("+") -> CombatTextType.HEAL
+            text.contains("PARRY") -> CombatTextType.PARRY
+            text.contains("BLOCK") -> CombatTextType.BLOCKED
+            text.contains("DODGE") || text.contains("EVADE") -> CombatTextType.EVADED
+            text.contains("STAGGER") || text.contains("PHASE") -> CombatTextType.STATUS
+            else -> CombatTextType.DAMAGE
+        }
+        val maxLife = if (isCritical) 1.25f else 0.95f
+        val scatterX = (Random.nextFloat() - 0.5f) * (if (isCritical) 0.65f else 0.40f)
         val item = FloatingDamageText(
             id = state.nextTextId,
             x = x,
             y = yNorm,
             text = text,
             isCritical = isCritical,
-            isPlayerHit = isPlayerHit
+            isPlayerHit = isPlayerHit,
+            life = maxLife,
+            maxLife = maxLife,
+            velocityX = scatterX,
+            textType = computedType
         )
         return state.copy(
-            floatingTexts = (state.floatingTexts + item).takeLast(10),
+            floatingTexts = (state.floatingTexts + item).takeLast(12),
             nextTextId = nextId
         )
     }

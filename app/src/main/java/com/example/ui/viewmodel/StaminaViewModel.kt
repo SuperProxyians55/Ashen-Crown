@@ -28,6 +28,7 @@ enum class CombatActionType(
     LIGHT_ATTACK("Light Strike", 15f, 0.55f),
     HEAVY_ATTACK("Heavy Cleave", 28f, 0.80f),
     DODGE_ROLL("Dodge Roll", 20f, 0.50f),
+    DASH("Dash", 36f, 0.65f),
     GUARD_BLOCK("Guard Block", 22f, 0.45f),
     PARRY("Parry", 12f, 0.40f)
 }
@@ -40,6 +41,7 @@ data class StaminaState(
     val isExhausted: Boolean = false,
     val isGuardActive: Boolean = false,
     val isAttacking: Boolean = false,
+    val iFrameRemaining: Float = 0f,
     val weatherRegenMultiplier: Float = 1.0f,
     val skillRegenMultiplier: Float = 1.0f,
     val weaponCostFactor: Float = 1.0f,
@@ -47,6 +49,9 @@ data class StaminaState(
     val lastActionLabel: String? = null,
     val totalActionsConsumed: Int = 0
 ) {
+    val isInvulnerable: Boolean
+        get() = iFrameRemaining > 0f
+
     val progress: Float
         get() = if (maxStamina > 0f) (currentStamina / maxStamina).coerceIn(0f, 1f) else 0f
 
@@ -66,6 +71,7 @@ data class StaminaState(
             CombatActionType.HEAVY_ATTACK -> action.baseStaminaCost * weaponCostFactor
             CombatActionType.GUARD_BLOCK -> action.baseStaminaCost * guardCostReduction
             CombatActionType.DODGE_ROLL,
+            CombatActionType.DASH,
             CombatActionType.PARRY -> action.baseStaminaCost
         }
     }
@@ -79,6 +85,7 @@ data class StaminaState(
         const val GUARD_REGEN_FACTOR = 0.35f
         const val EXHAUSTION_RECOVERY_RATIO = 0.25f
         const val EXHAUSTION_EXTRA_DELAY = 0.45f
+        const val DEFAULT_DASH_IFRAME_DURATION = 0.55f
     }
 }
 
@@ -132,11 +139,34 @@ class StaminaViewModel @JvmOverloads constructor(
             isExhausted = false,
             isGuardActive = false,
             isAttacking = false,
+            iFrameRemaining = 0f,
             weatherRegenMultiplier = weather.staminaRegenMult,
             skillRegenMultiplier = skillRegen,
             weaponCostFactor = weaponFactor,
             guardCostReduction = guardFactor
         )
+    }
+
+    /**
+     * Executes a high-mobility Dash maneuver consuming a larger amount of stamina ([CombatActionType.DASH])
+     * while granting temporary invulnerability frames (i-frames) during combat.
+     */
+    fun performDash(
+        customCost: Float? = null,
+        iFrameDuration: Float = StaminaState.DEFAULT_DASH_IFRAME_DURATION
+    ): Boolean {
+        val cost = (customCost ?: _staminaState.value.actionCost(CombatActionType.DASH)).coerceAtLeast(0f)
+        val success = consumeStamina(CombatActionType.DASH, customCost = cost)
+        if (success) {
+            _staminaState.update { state ->
+                state.copy(
+                    iFrameRemaining = max(state.iFrameRemaining, iFrameDuration),
+                    lastActionLabel = "${CombatActionType.DASH.label} (-${cost.toInt()}) [i-frames]"
+                )
+            }
+            _staminaEvents.tryEmit("Dash! Temporary invulnerability active.")
+        }
+        return success
     }
 
     /**
@@ -197,16 +227,22 @@ class StaminaViewModel @JvmOverloads constructor(
         val nextStamina = max(0f, current.currentStamina - cost)
         val enteredExhaustion = nextStamina <= 0.5f
         val delaySec = action.regenDelaySeconds + if (enteredExhaustion) StaminaState.EXHAUSTION_EXTRA_DELAY else 0f
+        val isDash = action == CombatActionType.DASH
+        val dashIFrames = if (isDash) max(current.iFrameRemaining, StaminaState.DEFAULT_DASH_IFRAME_DURATION) else current.iFrameRemaining
+        val actionLabel = if (isDash) "${action.label} (-${cost.toInt()}) [i-frames]" else "${action.label} (-${cost.toInt()})"
 
         _staminaState.value = current.copy(
             currentStamina = nextStamina,
             regenDelayRemaining = max(current.regenDelayRemaining, delaySec),
+            iFrameRemaining = dashIFrames,
             isExhausted = enteredExhaustion,
-            lastActionLabel = "${action.label} (-${cost.toInt()})",
+            lastActionLabel = actionLabel,
             totalActionsConsumed = current.totalActionsConsumed + 1
         )
         if (enteredExhaustion) {
             _staminaEvents.tryEmit("Stamina exhausted — wait for recovery.")
+        } else if (isDash) {
+            _staminaEvents.tryEmit("Dash! Temporary invulnerability active.")
         }
         return true
     }
@@ -230,6 +266,7 @@ class StaminaViewModel @JvmOverloads constructor(
 
         _staminaState.update { current ->
             val nextDelay = max(0f, current.regenDelayRemaining - dt)
+            val nextIFrame = max(0f, current.iFrameRemaining - dt)
             val regenTime = if (!current.isAttacking) {
                 max(0f, dt - current.regenDelayRemaining)
             } else {
@@ -251,6 +288,7 @@ class StaminaViewModel @JvmOverloads constructor(
 
             if (nextStamina == current.currentStamina &&
                 nextDelay == current.regenDelayRemaining &&
+                nextIFrame == current.iFrameRemaining &&
                 stillExhausted == current.isExhausted
             ) {
                 current
@@ -258,6 +296,7 @@ class StaminaViewModel @JvmOverloads constructor(
                 current.copy(
                     currentStamina = nextStamina,
                     regenDelayRemaining = nextDelay,
+                    iFrameRemaining = nextIFrame,
                     isExhausted = stillExhausted
                 )
             }

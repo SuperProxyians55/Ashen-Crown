@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backpack
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SportsMartialArts
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material.icons.outlined.Assignment
@@ -70,8 +72,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.audio.AmbientTrack
+import com.example.audio.AudioCue
+import com.example.audio.SoundManager
 import com.example.data.model.GameCatalog
+import com.example.data.model.QuestStatus
 import com.example.ui.combat.ArenaScreen
+import com.example.ui.components.WeatherFilterOverlay
 import com.example.ui.theme.AshenBone
 import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
@@ -81,6 +88,7 @@ import com.example.ui.theme.MutedParchment
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TarnishedGold
+import com.example.ui.viewmodel.BossViewModel
 import com.example.ui.viewmodel.GameViewModel
 import com.example.ui.viewmodel.StaminaViewModel
 import com.example.ui.viewmodel.UiState
@@ -145,6 +153,8 @@ private val mainTabs = listOf(
 fun MainScaffold(
     viewModel: GameViewModel,
     staminaViewModel: StaminaViewModel,
+    bossViewModel: BossViewModel,
+    soundManager: SoundManager,
     onSignOut: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -160,12 +170,24 @@ fun MainScaffold(
     val openBeaconsState by viewModel.openBeaconsState.collectAsStateWithLifecycle()
     val myBeaconsState by viewModel.myBeaconsState.collectAsStateWithLifecycle()
     val activeWeather by viewModel.worldWeather.collectAsStateWithLifecycle()
+    val weatherState by viewModel.weatherManager.weatherState.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
+    val soundState by soundManager.soundState.collectAsStateWithLifecycle()
 
     val currentProfile = (profileState as? UiState.Success)?.data
     LaunchedEffect(currentProfile, activeWeather) {
         if (currentProfile != null) {
             staminaViewModel.syncModifiers(currentProfile, activeWeather)
+        }
+    }
+
+    LaunchedEffect(isInArena) {
+        soundManager.playAmbient(if (isInArena) AmbientTrack.BOSS_ARENA else AmbientTrack.SANCTUM)
+    }
+
+    LaunchedEffect(viewModel, soundManager) {
+        viewModel.audioCueEvents.collect { cue ->
+            soundManager.playCue(cue)
         }
     }
 
@@ -248,6 +270,18 @@ fun MainScaffold(
                                         tint = TarnishedGold
                                     )
                                 }
+                            }
+                            IconButton(
+                                onClick = { soundManager.toggleMute() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("audio_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (soundState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (soundState.isMuted) "Unmute Audio" else "Mute Audio",
+                                    tint = if (soundState.isMuted) MutedParchment else TarnishedGold
+                                )
                             }
                             if (currentProfile != null) {
                                 Surface(
@@ -389,6 +423,25 @@ fun MainScaffold(
                         val openBeacons = (openBeaconsState as? UiState.Success)?.data.orEmpty()
                         val myBeacons = (myBeaconsState as? UiState.Success)?.data.orEmpty()
 
+                        val completedQuestIds = remember(quests) {
+                            quests.filter { it.statusEnum() == QuestStatus.COMPLETED }.map { it.id }.toSet()
+                        }
+                        val previousCompletedIds = remember { mutableSetOf<String>() }
+                        val questsInitialized = remember { androidx.compose.runtime.mutableStateOf(false) }
+                        LaunchedEffect(completedQuestIds) {
+                            if (!questsInitialized.value) {
+                                previousCompletedIds.addAll(completedQuestIds)
+                                questsInitialized.value = true
+                            } else {
+                                val newlyCompleted = completedQuestIds - previousCompletedIds
+                                if (newlyCompleted.isNotEmpty()) {
+                                    soundManager.playCue(AudioCue.QUEST_COMPLETE)
+                                }
+                                previousCompletedIds.clear()
+                                previousCompletedIds.addAll(completedQuestIds)
+                            }
+                        }
+
                         NavHost(
                             navController = navController,
                             startDestination = ROUTE_COMBAT,
@@ -401,6 +454,7 @@ fun MainScaffold(
                                     openBeacons = openBeacons,
                                     myBeacons = myBeacons,
                                     staminaViewModel = staminaViewModel,
+                                    soundManager = soundManager,
                                     onCycleWeather = viewModel::cycleWeather,
                                     onChallengeBoss = { boss, hasAlly ->
                                         navController.navigate("arena/${boss.id}/$hasAlly")
@@ -495,8 +549,11 @@ fun MainScaffold(
                                     profile = profile,
                                     boss = boss,
                                     weather = activeWeather,
+                                    weatherState = weatherState,
                                     hasPhantomAlly = hasAlly,
                                     staminaViewModel = staminaViewModel,
+                                    bossViewModel = bossViewModel,
+                                    soundManager = soundManager,
                                     onCombatCompleted = { victory, earned, peakCombo, staggers ->
                                         viewModel.recordCombatResult(boss.id, victory, earned, peakCombo, staggers)
                                     },
@@ -509,6 +566,12 @@ fun MainScaffold(
                     }
                 }
             }
+        }
+        if (!isInArena) {
+            WeatherFilterOverlay(
+                weatherState = weatherState,
+                particleOpacityScale = 0.55f
+            )
         }
     }
 }
