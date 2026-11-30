@@ -1,0 +1,559 @@
+package com.example.ui.combat
+
+import com.example.data.model.BossDefinition
+import com.example.data.model.UserProfile
+import com.example.data.model.WeatherType
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.random.Random
+
+enum class PlayerActionState {
+    IDLE,
+    LIGHT_ATTACK,
+    HEAVY_ATTACK,
+    DODGE_ROLL,
+    GUARDING,
+    HEALING,
+    HIT_STUN
+}
+
+enum class BossAIState {
+    APPROACH,
+    WINDUP,
+    STRIKE,
+    RECOVERY,
+    STAGGERED,
+    DEFEATED
+}
+
+data class FloatingDamageText(
+    val id: Long,
+    val x: Float,
+    val y: Float,
+    val text: String,
+    val isCritical: Boolean,
+    val isPlayerHit: Boolean,
+    val life: Float = 0.9f
+)
+
+data class WeatherParticle(
+    val x: Float,
+    val y: Float,
+    val vx: Float,
+    val vy: Float,
+    val size: Float,
+    val alpha: Float
+)
+
+data class CombatState(
+    val arenaWidth: Float = 1000f,
+    val playerX: Float = 260f,
+    val playerFacing: Float = 1f,
+    val playerHp: Float = 200f,
+    val playerMaxHp: Float = 200f,
+    val playerStamina: Float = 110f,
+    val playerMaxStamina: Float = 110f,
+    val actionState: PlayerActionState = PlayerActionState.IDLE,
+    val actionTimer: Float = 0f,
+    val actionDuration: Float = 0f,
+    val iFrameTimer: Float = 0f,
+    val parryWindowTimer: Float = 0f,
+    val attackDidConnect: Boolean = false,
+    val staminaRegenDelay: Float = 0f,
+    val comboMultiplier: Float = 1.0f,
+    val comboDecayTimer: Float = 0f,
+    val peakComboReached: Int = 1,
+    val flaskCharges: Int = 3,
+    val staggersLanded: Int = 0,
+    val bossX: Float = 740f,
+    val bossFacing: Float = -1f,
+    val bossHp: Float = 850f,
+    val bossMaxHp: Float = 850f,
+    val bossPoise: Float = 90f,
+    val bossMaxPoise: Float = 90f,
+    val bossState: BossAIState = BossAIState.APPROACH,
+    val bossTimer: Float = 0.6f,
+    val bossAttackIndex: Int = 0,
+    val bossHitApplied: Boolean = false,
+    val bossPhaseTwo: Boolean = false,
+    val phantomActive: Boolean = false,
+    val phantomX: Float = 180f,
+    val phantomCooldown: Float = 2.2f,
+    val screenShake: Float = 0f,
+    val lightningFlash: Float = 0f,
+    val moveInput: Float = 0f,
+    val isHoldingGuard: Boolean = false,
+    val floatingTexts: List<FloatingDamageText> = emptyList(),
+    val particles: List<WeatherParticle> = emptyList(),
+    val elapsedTime: Float = 0f,
+    val combatEnded: Boolean = false,
+    val victory: Boolean = false,
+    val nextTextId: Long = 1L
+)
+
+object CombatEngine {
+
+    fun createInitialState(
+        profile: UserProfile,
+        boss: BossDefinition,
+        weather: WeatherType,
+        hasPhantomAlly: Boolean
+    ): CombatState {
+        val maxHp = profile.effectiveMaxHealth().toFloat()
+        val maxStam = profile.effectiveMaxStamina().toFloat()
+        val particles = List(48) {
+            WeatherParticle(
+                x = Random.nextFloat(),
+                y = Random.nextFloat(),
+                vx = when (weather) {
+                    WeatherType.BLOOD_GALE -> -0.35f
+                    WeatherType.THUNDERSTORM -> -0.22f
+                    WeatherType.BLIZZARD -> -0.28f
+                    WeatherType.ASHFALL -> -0.06f
+                },
+                vy = when (weather) {
+                    WeatherType.ASHFALL -> 0.09f + Random.nextFloat() * 0.08f
+                    WeatherType.BLOOD_GALE -> 0.14f + Random.nextFloat() * 0.12f
+                    WeatherType.THUNDERSTORM -> 0.65f + Random.nextFloat() * 0.35f
+                    WeatherType.BLIZZARD -> 0.28f + Random.nextFloat() * 0.16f
+                },
+                size = if (weather == WeatherType.THUNDERSTORM) 2.2f else 2.5f + Random.nextFloat() * 2.5f,
+                alpha = 0.35f + Random.nextFloat() * 0.5f
+            )
+        }
+        return CombatState(
+            playerHp = maxHp,
+            playerMaxHp = maxHp,
+            playerStamina = maxStam,
+            playerMaxStamina = maxStam,
+            flaskCharges = profile.flaskCharges(),
+            bossHp = boss.maxHp.toFloat(),
+            bossMaxHp = boss.maxHp.toFloat(),
+            bossPoise = boss.maxPoise.toFloat(),
+            bossMaxPoise = boss.maxPoise.toFloat(),
+            phantomActive = hasPhantomAlly,
+            particles = particles
+        )
+    }
+
+    fun triggerLightAttack(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded) return state
+        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val cost = 15f * profile.weaponEnum().staminaCostFactor
+        if (state.playerStamina < cost) {
+            return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
+        }
+        return state.copy(
+            playerStamina = state.playerStamina - cost,
+            staminaRegenDelay = 0.55f,
+            actionState = PlayerActionState.LIGHT_ATTACK,
+            actionTimer = 0.34f,
+            actionDuration = 0.34f,
+            attackDidConnect = false,
+            playerFacing = if (state.bossX >= state.playerX) 1f else -1f
+        )
+    }
+
+    fun triggerHeavyAttack(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded) return state
+        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val cost = 28f * profile.weaponEnum().staminaCostFactor
+        if (state.playerStamina < cost) {
+            return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
+        }
+        return state.copy(
+            playerStamina = state.playerStamina - cost,
+            staminaRegenDelay = 0.8f,
+            actionState = PlayerActionState.HEAVY_ATTACK,
+            actionTimer = 0.56f,
+            actionDuration = 0.56f,
+            attackDidConnect = false,
+            playerFacing = if (state.bossX >= state.playerX) 1f else -1f
+        )
+    }
+
+    fun triggerDodge(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded) return state
+        if (state.actionState == PlayerActionState.DODGE_ROLL || state.actionState == PlayerActionState.HIT_STUN) return state
+        val cost = 20f
+        if (state.playerStamina < cost) {
+            return addFloatingText(state, state.playerX, 0.52f, "EXHAUSTED", false, isPlayerHit = true)
+        }
+        val iFrameDur = if ("mist_phantom" in profile.unlockedSkills) 0.42f else 0.29f
+        val dir = if (abs(state.moveInput) > 0.1f) (if (state.moveInput > 0f) 1f else -1f) else -state.playerFacing
+        return state.copy(
+            playerStamina = state.playerStamina - cost,
+            staminaRegenDelay = 0.5f,
+            actionState = PlayerActionState.DODGE_ROLL,
+            actionTimer = 0.40f,
+            actionDuration = 0.40f,
+            iFrameTimer = iFrameDur,
+            playerFacing = dir
+        )
+    }
+
+    fun triggerHeal(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded || state.flaskCharges <= 0) return state
+        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val healBonus = if ("mist_vial" in profile.unlockedSkills) 1.25f else 1.0f
+        val healAmt = (state.playerMaxHp * 0.42f * healBonus)
+        val newHp = min(state.playerMaxHp, state.playerHp + healAmt)
+        val updated = state.copy(
+            playerHp = newHp,
+            flaskCharges = state.flaskCharges - 1,
+            actionState = PlayerActionState.HEALING,
+            actionTimer = 0.35f,
+            actionDuration = 0.35f
+        )
+        return addFloatingText(updated, state.playerX, 0.48f, "+${healAmt.toInt()} HP", true, isPlayerHit = false)
+    }
+
+    fun setGuard(state: CombatState, holding: Boolean): CombatState {
+        if (state.combatEnded) return state
+        val wasHolding = state.isHoldingGuard
+        val parryTimer = if (holding && !wasHolding) 0.24f else state.parryWindowTimer
+        val nextAction = if (holding && state.actionState == PlayerActionState.IDLE) {
+            PlayerActionState.GUARDING
+        } else if (!holding && state.actionState == PlayerActionState.GUARDING) {
+            PlayerActionState.IDLE
+        } else {
+            state.actionState
+        }
+        return state.copy(
+            isHoldingGuard = holding,
+            parryWindowTimer = parryTimer,
+            actionState = nextAction
+        )
+    }
+
+    fun stepCombat(
+        current: CombatState,
+        dtRaw: Float,
+        profile: UserProfile,
+        boss: BossDefinition,
+        weather: WeatherType
+    ): CombatState {
+        if (current.combatEnded) return current
+        val dt = dtRaw.coerceIn(0.001f, 0.05f)
+        var s = current.copy(
+            elapsedTime = current.elapsedTime + dt,
+            screenShake = max(0f, current.screenShake - dt * 28f),
+            lightningFlash = max(0f, current.lightningFlash - dt * 2.5f)
+        )
+
+        // Random thunderstorm lightning flash
+        if (weather == WeatherType.THUNDERSTORM && Random.nextFloat() < dt * 0.22f) {
+            s = s.copy(lightningFlash = 0.55f)
+        }
+
+        // Update weather particles
+        s = s.copy(
+            particles = s.particles.map { p ->
+                var nx = p.x + p.vx * dt
+                var ny = p.y + p.vy * dt
+                if (nx < 0f) nx += 1f
+                if (nx > 1f) nx -= 1f
+                if (ny > 1f) {
+                    ny = 0f
+                    nx = Random.nextFloat()
+                }
+                p.copy(x = nx, y = ny)
+            }
+        )
+
+        // Update floating text lifetimes
+        s = s.copy(
+            floatingTexts = s.floatingTexts.mapNotNull { ft ->
+                val rem = ft.life - dt
+                if (rem <= 0f) null else ft.copy(y = ft.y - dt * 0.08f, life = rem)
+            }
+        )
+
+        // Combo decay
+        if (s.comboMultiplier > 1.0f) {
+            val nextDecay = s.comboDecayTimer - dt
+            s = if (nextDecay <= 0f) {
+                s.copy(comboMultiplier = 1.0f, comboDecayTimer = 0f)
+            } else {
+                s.copy(comboDecayTimer = nextDecay)
+            }
+        }
+
+        // Timers
+        if (s.iFrameTimer > 0f) s = s.copy(iFrameTimer = max(0f, s.iFrameTimer - dt))
+        if (s.parryWindowTimer > 0f) s = s.copy(parryWindowTimer = max(0f, s.parryWindowTimer - dt))
+
+        // Stamina regeneration
+        val regenDelay = max(0f, s.staminaRegenDelay - dt)
+        var stamina = s.playerStamina
+        if (regenDelay <= 0f && s.actionState != PlayerActionState.LIGHT_ATTACK && s.actionState != PlayerActionState.HEAVY_ATTACK) {
+            val skillMult = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
+            val guardMult = if (s.actionState == PlayerActionState.GUARDING) 0.35f else 1.0f
+            val regenRate = 32f * weather.staminaRegenMult * skillMult * guardMult
+            stamina = min(s.playerMaxStamina, stamina + regenRate * dt)
+        }
+        s = s.copy(staminaRegenDelay = regenDelay, playerStamina = stamina)
+
+        // Player movement & action state progression
+        var pX = s.playerX
+        var pFacing = s.playerFacing
+        when (s.actionState) {
+            PlayerActionState.IDLE, PlayerActionState.GUARDING -> {
+                val speed = if (s.actionState == PlayerActionState.GUARDING) 140f else 285f
+                if (abs(s.moveInput) > 0.05f) {
+                    pX += s.moveInput * speed * dt
+                    pFacing = if (s.moveInput > 0f) 1f else -1f
+                }
+            }
+            PlayerActionState.DODGE_ROLL -> {
+                pX += pFacing * 470f * dt
+            }
+            PlayerActionState.LIGHT_ATTACK, PlayerActionState.HEAVY_ATTACK -> {
+                val progress = 1f - (s.actionTimer / max(0.01f, s.actionDuration))
+                if (progress in 0.35f..0.72f && !s.attackDidConnect) {
+                    val reach = profile.weaponEnum().reachPx
+                    val dist = abs(s.bossX - pX)
+                    if (dist <= reach + 36f) {
+                        val isHeavy = s.actionState == PlayerActionState.HEAVY_ATTACK
+                        val baseAtk = profile.effectiveAttackPower().toFloat()
+                        val weaponFactor = if (isHeavy) profile.weaponEnum().heavyDamageFactor else profile.weaponEnum().lightDamageFactor
+                        val staggerBonus = if (s.bossState == BossAIState.STAGGERED) {
+                            if ("cinder_execution" in profile.unlockedSkills) 1.95f else 1.55f
+                        } else 1.0f
+                        val weatherHeavyBonus = if (isHeavy && weather == WeatherType.THUNDERSTORM) 1.18f else weather.damageMult
+                        val dmg = (baseAtk * weaponFactor * s.comboMultiplier * staggerBonus * weatherHeavyBonus).coerceAtLeast(10f)
+
+                        val poiseDmg = profile.weaponEnum().poiseDamage * (if (isHeavy) 1.65f else 0.75f)
+                        val newBossHp = max(0f, s.bossHp - dmg)
+                        var newBossPoise = max(0f, s.bossPoise - poiseDmg)
+                        var nextBossState = s.bossState
+                        var nextBossTimer = s.bossTimer
+                        var staggers = s.staggersLanded
+
+                        if (newBossPoise <= 0f && s.bossState != BossAIState.STAGGERED && newBossHp > 0f) {
+                            nextBossState = BossAIState.STAGGERED
+                            nextBossTimer = 2.4f
+                            newBossPoise = s.bossMaxPoise
+                            staggers += 1
+                            s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false)
+                        }
+
+                        val comboStep = if ("cinder_frenzy" in profile.unlockedSkills) 0.35f else 0.25f
+                        val nextCombo = min(5.0f, s.comboMultiplier + comboStep)
+                        val nextPeak = max(s.peakComboReached, nextCombo.toInt())
+
+                        s = s.copy(
+                            bossHp = newBossHp,
+                            bossPoise = newBossPoise,
+                            bossState = nextBossState,
+                            bossTimer = nextBossTimer,
+                            staggersLanded = staggers,
+                            comboMultiplier = nextCombo,
+                            comboDecayTimer = 4.2f,
+                            peakComboReached = nextPeak,
+                            attackDidConnect = true,
+                            screenShake = if (isHeavy) 12f else 5f
+                        )
+                        s = addFloatingText(
+                            s,
+                            s.bossX + (Random.nextFloat() - 0.5f) * 35f,
+                            0.38f,
+                            "${dmg.toInt()}",
+                            isCritical = isHeavy || s.bossState == BossAIState.STAGGERED,
+                            isPlayerHit = false
+                        )
+                    } else {
+                        s = s.copy(attackDidConnect = true)
+                    }
+                }
+            }
+            PlayerActionState.HEALING, PlayerActionState.HIT_STUN -> Unit
+        }
+        pX = pX.coerceIn(70f, s.arenaWidth - 70f)
+        s = s.copy(playerX = pX, playerFacing = pFacing)
+
+        if (s.actionState != PlayerActionState.IDLE && s.actionState != PlayerActionState.GUARDING) {
+            val nextActionTimer = s.actionTimer - dt
+            if (nextActionTimer <= 0f) {
+                val fallback = if (s.isHoldingGuard) PlayerActionState.GUARDING else PlayerActionState.IDLE
+                s = s.copy(actionState = fallback, actionTimer = 0f)
+            } else {
+                s = s.copy(actionTimer = nextActionTimer)
+            }
+        }
+
+        // Check Boss Defeat
+        if (s.bossHp <= 0f) {
+            return s.copy(
+                bossHp = 0f,
+                bossState = BossAIState.DEFEATED,
+                combatEnded = true,
+                victory = true
+            )
+        }
+
+        // Phase 2 transition check
+        if (!s.bossPhaseTwo && s.bossHp <= s.bossMaxHp * 0.5f) {
+            s = s.copy(bossPhaseTwo = true, screenShake = 16f)
+            s = addFloatingText(s, s.bossX, 0.25f, "PHASE II: ENRAGED!", true, isPlayerHit = true)
+        }
+
+        // Phantom Co-op Ally AI
+        if (s.phantomActive) {
+            var phX = s.phantomX
+            val targetX = s.bossX - 110f
+            phX += (targetX - phX).coerceIn(-180f * dt, 180f * dt)
+            var phCd = s.phantomCooldown - dt
+            if (phCd <= 0f && abs(s.bossX - phX) < 165f) {
+                val allyDmg = (profile.effectiveAttackPower() * 0.72f)
+                s = s.copy(
+                    bossHp = max(0f, s.bossHp - allyDmg),
+                    bossPoise = max(0f, s.bossPoise - 12f)
+                )
+                s = addFloatingText(s, s.bossX - 24f, 0.44f, "ALLY ${allyDmg.toInt()}", false, isPlayerHit = false)
+                phCd = 2.4f
+            }
+            s = s.copy(phantomX = phX.coerceIn(70f, s.arenaWidth - 70f), phantomCooldown = phCd)
+        }
+
+        // Boss AI state machine
+        val phaseSpeed = if (s.bossPhaseTwo) 1.24f else 1.0f
+        val aiSpeed = boss.attackSpeedFactor * phaseSpeed
+        var bX = s.bossX
+        var bState = s.bossState
+        var bTimer = s.bossTimer - dt
+        var bHitApplied = s.bossHitApplied
+        var bAtkIdx = s.bossAttackIndex
+        val bFacing = if (s.playerX >= bX) 1f else -1f
+
+        when (bState) {
+            BossAIState.APPROACH -> {
+                val dist = abs(s.playerX - bX)
+                if (dist > 125f) {
+                    bX += bFacing * 175f * aiSpeed * dt
+                } else {
+                    bState = BossAIState.WINDUP
+                    bTimer = (0.78f / aiSpeed).coerceAtLeast(0.42f)
+                    bHitApplied = false
+                    bAtkIdx = (bAtkIdx + 1) % 3
+                }
+            }
+            BossAIState.WINDUP -> {
+                if (bTimer <= 0f) {
+                    bState = BossAIState.STRIKE
+                    bTimer = 0.24f
+                    bHitApplied = false
+                }
+            }
+            BossAIState.STRIKE -> {
+                if (!bHitApplied) {
+                    bHitApplied = true
+                    val strikeReach = if (bAtkIdx == 2 && s.bossPhaseTwo) 185f else 148f
+                    if (abs(s.playerX - bX) <= strikeReach) {
+                        if (s.iFrameTimer > 0f) {
+                            s = addFloatingText(s, s.playerX, 0.42f, "DODGED!", true, isPlayerHit = false)
+                        } else if (s.parryWindowTimer > 0f) {
+                            // Perfect Parry!
+                            val poiseShock = if ("iron_riposte" in profile.unlockedSkills) 75f else 48f
+                            val nextPoise = max(0f, s.bossPoise - poiseShock)
+                            s = addFloatingText(s, s.playerX, 0.40f, "PARRY!", true, isPlayerHit = false)
+                            s = s.copy(screenShake = 10f)
+                            if (nextPoise <= 0f) {
+                                bState = BossAIState.STAGGERED
+                                bTimer = 2.5f
+                                s = s.copy(bossPoise = s.bossMaxPoise, staggersLanded = s.staggersLanded + 1)
+                                s = addFloatingText(s, bX, 0.30f, "RIPOSTE READY!", true, isPlayerHit = false)
+                            } else {
+                                s = s.copy(bossPoise = nextPoise)
+                            }
+                        } else {
+                            val rawDmg = boss.baseDamage * (if (s.bossPhaseTwo) 1.25f else 1.0f) * (if (bAtkIdx == 2) 1.3f else 1.0f)
+                            if (s.actionState == PlayerActionState.GUARDING) {
+                                val blockRatio = if ("iron_bastion" in profile.unlockedSkills) 0.90f else 0.78f
+                                val chip = rawDmg * (1f - blockRatio)
+                                val stamCost = if ("iron_bastion" in profile.unlockedSkills) 14f else 22f
+                                s = s.copy(
+                                    playerHp = max(0f, s.playerHp - chip),
+                                    playerStamina = max(0f, s.playerStamina - stamCost),
+                                    screenShake = 6f
+                                )
+                                s = addFloatingText(s, s.playerX, 0.44f, "BLOCKED -${chip.toInt()}", false, isPlayerHit = true)
+                            } else {
+                                s = s.copy(
+                                    playerHp = max(0f, s.playerHp - rawDmg),
+                                    comboMultiplier = 1.0f,
+                                    comboDecayTimer = 0f,
+                                    actionState = PlayerActionState.HIT_STUN,
+                                    actionTimer = 0.25f,
+                                    actionDuration = 0.25f,
+                                    screenShake = 14f
+                                )
+                                s = addFloatingText(s, s.playerX, 0.42f, "-${rawDmg.toInt()}", false, isPlayerHit = true)
+                            }
+                        }
+                    }
+                }
+                if (bTimer <= 0f && bState == BossAIState.STRIKE) {
+                    bState = BossAIState.RECOVERY
+                    bTimer = (0.85f / aiSpeed).coerceAtLeast(0.45f)
+                }
+            }
+            BossAIState.RECOVERY -> {
+                if (bTimer <= 0f) {
+                    bState = BossAIState.APPROACH
+                    bTimer = 0.3f
+                }
+            }
+            BossAIState.STAGGERED -> {
+                if (bTimer <= 0f) {
+                    bState = BossAIState.APPROACH
+                    bTimer = 0.4f
+                }
+            }
+            BossAIState.DEFEATED -> Unit
+        }
+
+        bX = bX.coerceIn(90f, s.arenaWidth - 90f)
+        s = s.copy(
+            bossX = bX,
+            bossFacing = bFacing,
+            bossState = bState,
+            bossTimer = bTimer,
+            bossHitApplied = bHitApplied,
+            bossAttackIndex = bAtkIdx
+        )
+
+        if (s.playerHp <= 0f) {
+            s = s.copy(
+                playerHp = 0f,
+                combatEnded = true,
+                victory = false
+            )
+        }
+        return s
+    }
+
+    private fun addFloatingText(
+        state: CombatState,
+        x: Float,
+        yNorm: Float,
+        text: String,
+        isCritical: Boolean,
+        isPlayerHit: Boolean
+    ): CombatState {
+        val nextId = state.nextTextId + 1
+        val item = FloatingDamageText(
+            id = state.nextTextId,
+            x = x,
+            y = yNorm,
+            text = text,
+            isCritical = isCritical,
+            isPlayerHit = isPlayerHit
+        )
+        return state.copy(
+            floatingTexts = (state.floatingTexts + item).takeLast(10),
+            nextTextId = nextId
+        )
+    }
+}

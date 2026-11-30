@@ -1,0 +1,6 @@
+{
+  "name": "Ashen Crown",
+  "description": "Dark medieval Soulslike action RPG with stamina combat, combo multipliers, boss fights, dynamic weather, skill trees, procedural quests, and cloud-synced progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

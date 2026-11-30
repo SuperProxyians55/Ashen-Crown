@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cloud-synced Soulslike character build, combat records, and upgrade progression.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID of the owner." },
+        "knightName": { "type": "string", "description": "Display name of the player's Ashen Knight." },
+        "originClass": {
+          "type": "string",
+          "enum": ["VANGUARD", "SHADOWBLADE", "PYRE_CLERIC", "OATHBREAKER"]
+        },
+        "weaponType": {
+          "type": "string",
+          "enum": ["GREATSWORD", "TWIN_DAGGERS", "HALBERD", "RUNIC_MACE"]
+        },
+        "armorColorHex": { "type": "string", "description": "Hex tint of knight armor." },
+        "level": { "type": "integer" },
+        "embers": { "type": "integer" },
+        "skillPoints": { "type": "integer" },
+        "weaponLevel": { "type": "integer" },
+        "armorLevel": { "type": "integer" },
+        "maxHealthBonus": { "type": "integer" },
+        "maxStaminaBonus": { "type": "integer" },
+        "unlockedSkills": { "type": "array", "description": "Unlocked skill node IDs." },
+        "defeatedBosses": { "type": "array", "description": "Defeated boss IDs." },
+        "bestCombo": { "type": "integer" },
+        "totalBossKills": { "type": "integer" },
+        "preferredWeather": {
+          "type": "string",
+          "enum": ["AUTO", "ASHFALL", "BLOOD_GALE", "THUNDERSTORM", "BLIZZARD"]
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "knightName", "originClass", "weaponType", "armorColorHex",
+        "level", "embers", "skillPoints", "weaponLevel", "armorLevel",
+        "maxHealthBonus", "maxStaminaBonus", "unlockedSkills", "defeatedBosses",
+        "bestCombo", "totalBossKills", "preferredWeather", "createdAt", "updatedAt"
+      ]
+    },
+    "ProceduralQuest": {
+      "title": "ProceduralQuest",
+      "description": "Dynamically generated dark-medieval contract for a region and weather state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "region": { "type": "string" },
+        "weather": {
+          "type": "string",
+          "enum": ["ASHFALL", "BLOOD_GALE", "THUNDERSTORM", "BLIZZARD"]
+        },
+        "targetBossId": { "type": "string" },
+        "objectiveType": {
+          "type": "string",
+          "enum": ["SLAY_BOSS", "COMBO_MASTERY", "IRON_PARRY"]
+        },
+        "requiredValue": { "type": "integer" },
+        "progressValue": { "type": "integer" },
+        "rewardEmbers": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["AVAILABLE", "ACTIVE", "COMPLETED", "CLAIMED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "title", "region", "weather", "targetBossId",
+        "objectiveType", "requiredValue", "progressValue", "rewardEmbers",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Owned crafting shard, relic, or rune traded in the reactive world economy.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "itemKey": { "type": "string" },
+        "itemName": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": ["SHARD", "RELIC", "CONSUMABLE", "RUNE"]
+        },
+        "quantity": { "type": "integer" },
+        "avgPurchasePrice": { "type": "integer" },
+        "marketDemandIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "itemKey", "itemName", "category", "quantity",
+        "avgPurchasePrice", "marketDemandIndex", "createdAt", "updatedAt"
+      ]
+    },
+    "CoopBeacon": {
+      "title": "CoopBeacon",
+      "description": "Cooperative summon sign posted by a player seeking boss aid.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "originClass": {
+          "type": "string",
+          "enum": ["VANGUARD", "SHADOWBLADE", "PYRE_CLERIC", "OATHBREAKER"]
+        },
+        "weaponType": {
+          "type": "string",
+          "enum": ["GREATSWORD", "TWIN_DAGGERS", "HALBERD", "RUNIC_MACE"]
+        },
+        "level": { "type": "integer" },
+        "bossId": { "type": "string" },
+        "weather": {
+          "type": "string",
+          "enum": ["ASHFALL", "BLOOD_GALE", "THUNDERSTORM", "BLIZZARD"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "SUMMONED", "COMPLETED", "DISMISSED"]
+        },
+        "allyId": { "type": "string" },
+        "allyName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostId", "hostName", "originClass", "weaponType", "level",
+        "bossId", "weather", "status", "memberUids", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated player character progression and customization."
+    },
+    "/users/{userId}/quests/{questId}": {
+      "schema": { "$ref": "#/entities/ProceduralQuest" },
+      "description": "Owner-isolated procedural contracts."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Owner-isolated economy holdings and upgrade materials."
+    },
+    "/coop_beacons/{beaconId}": {
+      "schema": { "$ref": "#/entities/CoopBeacon" },
+      "description": "Shared cooperative summon signs."
+    }
+  }
+}

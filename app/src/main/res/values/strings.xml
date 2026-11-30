@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Ashen Crown</string>
+    <string name="auth_title">ASHEN CROWN</string>
+    <string name="auth_subtitle">Rise, Tarnished Knight. Conquer the Storm-Forged Citadel.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="nav_sanctum">Sanctum</string>
+    <string name="nav_armory">Forge</string>
+    <string name="nav_skills">Skills</string>
+    <string name="nav_world">World</string>
+</resources>

@@ -1,0 +1,362 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.firebase.AshenRepository
+import com.example.data.firebase.InventoryRepository
+import com.example.data.firebase.PlayerProgressionRepository
+import com.example.data.model.BeaconStatus
+import com.example.data.model.CoopBeacon
+import com.example.data.model.GameCatalog
+import com.example.data.model.InventoryItem
+import com.example.data.model.MarketCatalogItem
+import com.example.data.model.OriginClass
+import com.example.data.model.PreferredWeather
+import com.example.data.model.ProceduralQuest
+import com.example.data.model.SkillNode
+import com.example.data.model.UserProfile
+import com.example.data.model.WeaponType
+import com.example.data.model.WeatherType
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+class GameViewModel(
+    private val progressionRepository: PlayerProgressionRepository,
+    private val inventoryRepository: InventoryRepository,
+    private val worldRepository: AshenRepository,
+    val currentUserId: String,
+    defaultDisplayName: String?
+) : ViewModel() {
+
+    private val _worldWeather = MutableStateFlow(WeatherType.ASHFALL)
+    val worldWeather: StateFlow<WeatherType> = _worldWeather.asStateFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    private val _isMutating = MutableStateFlow(false)
+    val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            progressionRepository.createOrInitializeProfile(defaultDisplayName)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to initialize knight profile.")
+                }
+        }
+    }
+
+    val profileState: StateFlow<UiState<UserProfile>> = progressionRepository.observeProfile(currentUserId)
+        .map<UserProfile?, UiState<UserProfile>> { profile ->
+            if (profile != null) {
+                if (profile.preferredWeatherEnum() != PreferredWeather.AUTO) {
+                    _worldWeather.value = WeatherType.valueOf(profile.preferredWeatherEnum().name)
+                }
+                UiState.Success(profile)
+            } else {
+                UiState.Loading
+            }
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing profile", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to sync knight profile"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val questsState: StateFlow<UiState<List<ProceduralQuest>>> = worldRepository.observeQuests(currentUserId)
+        .map<List<ProceduralQuest>, UiState<List<ProceduralQuest>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing quests", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load contracts"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val inventoryState: StateFlow<UiState<List<InventoryItem>>> = inventoryRepository.observeInventory(currentUserId)
+        .map<List<InventoryItem>, UiState<List<InventoryItem>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing inventory", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load inventory"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val openBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = worldRepository.observeOpenBeacons()
+        .map<List<CoopBeacon>, UiState<List<CoopBeacon>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing open beacons", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load summon beacons"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val myBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = worldRepository.observeMyBeacons(currentUserId)
+        .map<List<CoopBeacon>, UiState<List<CoopBeacon>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing user beacons", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load your beacons"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    fun cycleWeather() {
+        val entries = WeatherType.entries
+        val next = entries[(entries.indexOf(_worldWeather.value) + 1) % entries.size]
+        _worldWeather.value = next
+    }
+
+    fun customizeKnight(
+        knightName: String,
+        originClass: OriginClass,
+        weaponType: WeaponType,
+        armorColorHex: String,
+        preferredWeather: PreferredWeather
+    ) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.customizeKnight(knightName, originClass, weaponType, armorColorHex, preferredWeather)
+                .onSuccess { _toastEvents.tryEmit("Knight build inscribed to the Sanctum.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Customization failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun upgradeWeapon(profile: UserProfile) {
+        val cost = 100L + (profile.weaponLevel * 85L)
+        if (profile.weaponLevel >= 10L) {
+            _toastEvents.tryEmit("Weapon already forged to +10 Mastery.")
+            return
+        }
+        if (profile.embers < cost) {
+            _toastEvents.tryEmit("Requires $cost Embers to temper weapon.")
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.upgradeForgeGear(profile, upgradeWeapon = true, emberCost = cost)
+                .onSuccess { _toastEvents.tryEmit("Weapon tempered to +${profile.weaponLevel + 1}!") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Forge upgrade failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun upgradeArmor(profile: UserProfile) {
+        val cost = 90L + (profile.armorLevel * 75L)
+        if (profile.armorLevel >= 10L) {
+            _toastEvents.tryEmit("Armor already tempered to +10 Mastery.")
+            return
+        }
+        if (profile.embers < cost) {
+            _toastEvents.tryEmit("Requires $cost Embers to reinforce armor.")
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.upgradeForgeGear(profile, upgradeWeapon = false, emberCost = cost)
+                .onSuccess { _toastEvents.tryEmit("Armor reinforced to +${profile.armorLevel + 1}!") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Forge upgrade failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun unlockSkill(profile: UserProfile, node: SkillNode) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.unlockSkillNode(profile, node)
+                .onSuccess { _toastEvents.tryEmit("Mastered ${node.name}!") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Cannot unlock skill.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun generateNewQuest() {
+        viewModelScope.launch {
+            _isMutating.value = true
+            val seed = System.currentTimeMillis() / 37L
+            worldRepository.generateProceduralQuest(seed)
+                .onSuccess { _toastEvents.tryEmit("New dark-realm contract posted.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to generate contract.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun claimQuest(profile: UserProfile, quest: ProceduralQuest) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            worldRepository.claimQuestReward(profile, quest)
+                .onSuccess { _toastEvents.tryEmit("Claimed +${quest.rewardEmbers} Embers!") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to claim reward.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun buyItem(profile: UserProfile, item: MarketCatalogItem, existing: InventoryItem?) {
+        val (price, demand) = GameCatalog.computeReactiveMarketPrice(
+            item = item,
+            activeWeather = _worldWeather.value,
+            totalKills = profile.totalBossKills.toInt()
+        )
+        if (profile.embers < price) {
+            _toastEvents.tryEmit("Need $price Embers to buy ${item.name}.")
+            return
+        }
+        viewModelScope.launch {
+            _isMutating.value = true
+            inventoryRepository.buyMarketItem(profile, item, existing, price, demand)
+                .onSuccess { _toastEvents.tryEmit("Purchased ${item.name} for $price Embers.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Market purchase failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun sellItem(profile: UserProfile, item: MarketCatalogItem, existing: InventoryItem?) {
+        if (existing == null || existing.quantity <= 0L) {
+            _toastEvents.tryEmit("No ${item.name} owned to sell.")
+            return
+        }
+        val (price, demand) = GameCatalog.computeReactiveMarketPrice(
+            item = item,
+            activeWeather = _worldWeather.value,
+            totalKills = profile.totalBossKills.toInt()
+        )
+        val sellPrice = (price * 0.85f).toInt().coerceAtLeast(15)
+        viewModelScope.launch {
+            _isMutating.value = true
+            inventoryRepository.sellMarketItem(profile, existing, sellPrice, demand)
+                .onSuccess { _toastEvents.tryEmit("Sold ${item.name} for +$sellPrice Embers.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Market sale failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun deleteInventoryItem(itemKey: String) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            inventoryRepository.deleteInventoryItem(itemKey)
+                .onSuccess { _toastEvents.tryEmit("Discarded item from inventory.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to discard item.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun postBeacon(profile: UserProfile, bossId: String) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            worldRepository.postCoopBeacon(profile, bossId, _worldWeather.value)
+                .onSuccess { _toastEvents.tryEmit("Co-op Summon Sign inscribed.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to post beacon.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun joinBeacon(beacon: CoopBeacon, profile: UserProfile) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            worldRepository.joinCoopBeacon(beacon, profile)
+                .onSuccess { _toastEvents.tryEmit("Answered ${beacon.hostName}'s summon sign!") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Could not join beacon.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun dismissBeacon(beacon: CoopBeacon) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            worldRepository.updateBeaconStatus(beacon, BeaconStatus.DISMISSED)
+                .onSuccess { _toastEvents.tryEmit("Summon sign extinguished.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to dismiss beacon.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun recordCombatResult(
+        bossId: String,
+        victory: Boolean,
+        earnedEmbers: Long,
+        peakCombo: Int,
+        staggersLanded: Int
+    ) {
+        val currentProfile = (profileState.value as? UiState.Success)?.data ?: return
+        val quests = (questsState.value as? UiState.Success)?.data.orEmpty()
+        val beacons = (myBeaconsState.value as? UiState.Success)?.data.orEmpty()
+
+        viewModelScope.launch {
+            progressionRepository.recordCombatOutcome(currentProfile, bossId, victory, earnedEmbers, peakCombo)
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to save combat outcome.") }
+            if (quests.isNotEmpty()) {
+                worldRepository.advanceQuestsAfterCombat(quests, bossId, victory, peakCombo, staggersLanded)
+            }
+            if (victory) {
+                val activeSummon = beacons.firstOrNull {
+                    it.bossId == bossId && it.statusEnum() == BeaconStatus.SUMMONED
+                }
+                if (activeSummon != null) {
+                    worldRepository.updateBeaconStatus(activeSummon, BeaconStatus.COMPLETED)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "GameViewModel"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

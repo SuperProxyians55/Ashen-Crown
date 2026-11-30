@@ -1,0 +1,90 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.firebase.AshenRepository
+import com.example.data.firebase.InventoryRepository
+import com.example.data.firebase.PlayerProgressionRepository
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.AuthUiState
+import com.example.ui.auth.AuthViewModel
+import com.example.ui.screens.MainScaffold
+import com.example.ui.theme.AshenCrownTheme
+import com.example.ui.viewmodel.GameViewModel
+import com.google.firebase.firestore.FirebaseFirestore
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            AshenCrownTheme {
+                AppNavigation()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppNavigation(
+    authViewModel: AuthViewModel = viewModel()
+) {
+    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    when (val state = authState) {
+        is AuthUiState.CheckingSession,
+        is AuthUiState.Unauthenticated,
+        is AuthUiState.SigningIn -> {
+            AuthScreen(authViewModel = authViewModel)
+        }
+        is AuthUiState.Authenticated -> {
+            val uid = state.uid
+            val displayName = state.displayName
+            key(uid) {
+                val gameViewModel: GameViewModel = viewModel(
+                    key = uid,
+                    factory = viewModelFactory {
+                        initializer {
+                            val app = checkNotNull(this[APPLICATION_KEY]) {
+                                "APPLICATION_KEY missing from CreationExtras"
+                            }
+                            val databaseId = app.getString(R.string.firestore_database_id)
+                            val db = FirebaseFirestore.getInstance(databaseId)
+                            GameViewModel(
+                                progressionRepository = PlayerProgressionRepository(db),
+                                inventoryRepository = InventoryRepository(db),
+                                worldRepository = AshenRepository(db),
+                                currentUserId = uid,
+                                defaultDisplayName = displayName
+                            )
+                        }
+                    }
+                )
+                MainScaffold(
+                    viewModel = gameViewModel,
+                    onSignOut = {
+                        authViewModel.signOut {
+                            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                        }
+                    }
+                )
+            }
+        }
+    }
+}

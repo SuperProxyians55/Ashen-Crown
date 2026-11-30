@@ -1,0 +1,276 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOriginClass(val) {
+      return val in ['VANGUARD', 'SHADOWBLADE', 'PYRE_CLERIC', 'OATHBREAKER'];
+    }
+
+    function isValidWeaponType(val) {
+      return val in ['GREATSWORD', 'TWIN_DAGGERS', 'HALBERD', 'RUNIC_MACE'];
+    }
+
+    function isValidWeather(val) {
+      return val in ['ASHFALL', 'BLOOD_GALE', 'THUNDERSTORM', 'BLIZZARD'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.knightName is string && data.knightName.size() >= 1 && data.knightName.size() <= 24 &&
+             isValidOriginClass(data.originClass) &&
+             isValidWeaponType(data.weaponType) &&
+             data.armorColorHex is string && data.armorColorHex.size() >= 7 && data.armorColorHex.size() <= 9 &&
+             data.level is int && data.level >= 1 && data.level <= 999 &&
+             data.embers is int && data.embers >= 0 && data.embers <= 100000000 &&
+             data.skillPoints is int && data.skillPoints >= 0 && data.skillPoints <= 999 &&
+             data.weaponLevel is int && data.weaponLevel >= 0 && data.weaponLevel <= 10 &&
+             data.armorLevel is int && data.armorLevel >= 0 && data.armorLevel <= 10 &&
+             data.maxHealthBonus is int && data.maxHealthBonus >= 0 && data.maxHealthBonus <= 5000 &&
+             data.maxStaminaBonus is int && data.maxStaminaBonus >= 0 && data.maxStaminaBonus <= 1000 &&
+             data.unlockedSkills is list && data.unlockedSkills.size() <= 30 &&
+             (data.unlockedSkills.size() == 0 || data.unlockedSkills[0] is string) &&
+             data.defeatedBosses is list && data.defeatedBosses.size() <= 20 &&
+             (data.defeatedBosses.size() == 0 || data.defeatedBosses[0] is string) &&
+             data.bestCombo is int && data.bestCombo >= 1 && data.bestCombo <= 999 &&
+             data.totalBossKills is int && data.totalBossKills >= 0 && data.totalBossKills <= 100000 &&
+             (data.preferredWeather == 'AUTO' || isValidWeather(data.preferredWeather)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidQuest(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 80 &&
+             data.region is string && data.region.size() >= 3 && data.region.size() <= 40 &&
+             isValidWeather(data.weather) &&
+             data.targetBossId is string && data.targetBossId.size() >= 1 && data.targetBossId.size() <= 40 &&
+             data.objectiveType in ['SLAY_BOSS', 'COMBO_MASTERY', 'IRON_PARRY'] &&
+             data.requiredValue is int && data.requiredValue >= 1 && data.requiredValue <= 50 &&
+             data.progressValue is int && data.progressValue >= 0 && data.progressValue <= 50 &&
+             data.rewardEmbers is int && data.rewardEmbers >= 10 && data.rewardEmbers <= 50000 &&
+             data.status in ['AVAILABLE', 'ACTIVE', 'COMPLETED', 'CLAIMED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidInventoryItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.itemKey is string && data.itemKey.size() >= 1 && data.itemKey.size() <= 40 &&
+             data.itemName is string && data.itemName.size() >= 2 && data.itemName.size() <= 60 &&
+             data.category in ['SHARD', 'RELIC', 'CONSUMABLE', 'RUNE'] &&
+             data.quantity is int && data.quantity >= 0 && data.quantity <= 9999 &&
+             data.avgPurchasePrice is int && data.avgPurchasePrice >= 1 && data.avgPurchasePrice <= 100000 &&
+             data.marketDemandIndex is int && data.marketDemandIndex >= 50 && data.marketDemandIndex <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCoopBeacon(data) {
+      return data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 24 &&
+             isValidOriginClass(data.originClass) &&
+             isValidWeaponType(data.weaponType) &&
+             data.level is int && data.level >= 1 && data.level <= 999 &&
+             data.bossId is string && data.bossId.size() >= 1 && data.bossId.size() <= 40 &&
+             isValidWeather(data.weather) &&
+             data.status in ['OPEN', 'SUMMONED', 'COMPLETED', 'DISMISSED'] &&
+             (!('allyId' in data) || (data.allyId is string && data.allyId.size() >= 1 && data.allyId.size() <= 128)) &&
+             (!('allyName' in data) || (data.allyName is string && data.allyName.size() >= 1 && data.allyName.size() <= 24)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             data.memberUids[0] is string &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'knightName', 'originClass', 'weaponType', 'armorColorHex',
+                         'level', 'embers', 'skillPoints', 'weaponLevel', 'armorLevel',
+                         'maxHealthBonus', 'maxStaminaBonus', 'unlockedSkills', 'defeatedBosses',
+                         'bestCombo', 'totalBossKills', 'preferredWeather', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'knightName', 'originClass', 'weaponType', 'armorColorHex',
+                         'level', 'embers', 'skillPoints', 'weaponLevel', 'armorLevel',
+                         'maxHealthBonus', 'maxStaminaBonus', 'unlockedSkills', 'defeatedBosses',
+                         'bestCombo', 'totalBossKills', 'preferredWeather', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action: Customize character & weather
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'knightName', 'originClass', 'weaponType', 'armorColorHex', 'preferredWeather', 'updatedAt'
+                         ]) ||
+                         // Action: Forge / Skill Tree upgrades
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'level', 'embers', 'skillPoints', 'weaponLevel', 'armorLevel',
+                           'maxHealthBonus', 'maxStaminaBonus', 'unlockedSkills', 'updatedAt'
+                         ]) ||
+                         // Action: Boss Combat / Quest / Economy reward outcome
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'level', 'embers', 'skillPoints', 'defeatedBosses', 'bestCombo', 'totalBossKills', 'updatedAt'
+                         ]) ||
+                         // Action: Market trade Embers balance
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'embers', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /quests/{questId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(questId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(questId) &&
+                         incoming().status in ['AVAILABLE', 'ACTIVE'] &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'region', 'weather', 'targetBossId',
+                           'objectiveType', 'requiredValue', 'progressValue', 'rewardEmbers',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'region', 'weather', 'targetBossId',
+                           'objectiveType', 'requiredValue', 'progressValue', 'rewardEmbers',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidQuest(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(questId) &&
+                         isValidQuest(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().status != 'CLAIMED' &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['progressValue', 'status', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(questId);
+      }
+
+      match /inventory/{itemId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(itemId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'itemKey', 'itemName', 'category', 'quantity',
+                           'avgPurchasePrice', 'marketDemandIndex', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'itemKey', 'itemName', 'category', 'quantity',
+                           'avgPurchasePrice', 'marketDemandIndex', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidInventoryItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidInventoryItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'quantity', 'avgPurchasePrice', 'marketDemandIndex', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+    }
+
+    match /coop_beacons/{beaconId} {
+      allow get: if isSignedIn() &&
+                    isValidId(beaconId) &&
+                    (resource.data.status == 'OPEN' || request.auth.uid in resource.data.memberUids);
+
+      allow list: if isSignedIn() &&
+                     (request.auth.uid in resource.data.memberUids || resource.data.status == 'OPEN');
+
+      allow create: if isSignedIn() &&
+                       isValidId(beaconId) &&
+                       incoming().hostId == request.auth.uid &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().status == 'OPEN' &&
+                       !('allyId' in incoming()) &&
+                       !('allyName' in incoming()) &&
+                       incoming().keys().hasAll([
+                         'hostId', 'hostName', 'originClass', 'weaponType', 'level',
+                         'bossId', 'weather', 'status', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostId', 'hostName', 'originClass', 'weaponType', 'level',
+                         'bossId', 'weather', 'status', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCoopBeacon(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(beaconId) &&
+                       isValidCoopBeacon(incoming()) &&
+                       incoming().hostId == existing().hostId &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().status != 'COMPLETED' &&
+                       existing().status != 'DISMISSED' &&
+                       (
+                         // Action: Ally joins an OPEN beacon
+                         (
+                           existing().status == 'OPEN' &&
+                           incoming().status == 'SUMMONED' &&
+                           request.auth.uid != existing().hostId &&
+                           incoming().allyId == request.auth.uid &&
+                           incoming().memberUids.size() == 2 &&
+                           incoming().memberUids.hasAll([existing().hostId, request.auth.uid]) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'allyId', 'allyName', 'memberUids', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action: Member completes or host dismisses beacon
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().status in ['COMPLETED', 'DISMISSED'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(beaconId) &&
+                       resource.data.hostId == request.auth.uid;
+    }
+  }
+}
