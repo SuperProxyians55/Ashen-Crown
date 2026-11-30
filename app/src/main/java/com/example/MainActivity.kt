@@ -17,8 +17,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.AshenRepository
-import com.example.data.firebase.InventoryRepository
-import com.example.data.firebase.PlayerProgressionRepository
+import com.example.data.firebase.AuthRepository
+import com.example.data.firebase.ProgressionRepository
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthUiState
 import com.example.ui.auth.AuthViewModel
@@ -41,7 +41,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppNavigation(
-    authViewModel: AuthViewModel = viewModel()
+    authViewModel: AuthViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { AuthViewModel(AuthRepository()) }
+        }
+    )
 ) {
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -67,9 +71,8 @@ fun AppNavigation(
                             val databaseId = app.getString(R.string.firestore_database_id)
                             val db = FirebaseFirestore.getInstance(databaseId)
                             GameViewModel(
-                                progressionRepository = PlayerProgressionRepository(db),
-                                inventoryRepository = InventoryRepository(db),
-                                worldRepository = AshenRepository(db),
+                                progressionRepository = ProgressionRepository(db),
+                                coopRepository = AshenRepository(db),
                                 currentUserId = uid,
                                 defaultDisplayName = displayName
                             )

@@ -4,8 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.AshenRepository
-import com.example.data.firebase.InventoryRepository
-import com.example.data.firebase.PlayerProgressionRepository
+import com.example.data.firebase.ProgressionRepository
 import com.example.data.model.BeaconStatus
 import com.example.data.model.CoopBeacon
 import com.example.data.model.GameCatalog
@@ -38,9 +37,8 @@ sealed interface UiState<out T> {
 }
 
 class GameViewModel(
-    private val progressionRepository: PlayerProgressionRepository,
-    private val inventoryRepository: InventoryRepository,
-    private val worldRepository: AshenRepository,
+    private val progressionRepository: ProgressionRepository,
+    private val coopRepository: AshenRepository,
     val currentUserId: String,
     defaultDisplayName: String?
 ) : ViewModel() {
@@ -56,14 +54,14 @@ class GameViewModel(
 
     init {
         viewModelScope.launch {
-            progressionRepository.createOrInitializeProfile(defaultDisplayName)
+            progressionRepository.createOrInitializePlayerStats(defaultDisplayName)
                 .onFailure { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Failed to initialize knight profile.")
                 }
         }
     }
 
-    val profileState: StateFlow<UiState<UserProfile>> = progressionRepository.observeProfile(currentUserId)
+    val profileState: StateFlow<UiState<UserProfile>> = progressionRepository.observePlayerStats(currentUserId)
         .map<UserProfile?, UiState<UserProfile>> { profile ->
             if (profile != null) {
                 if (profile.preferredWeatherEnum() != PreferredWeather.AUTO) {
@@ -89,7 +87,7 @@ class GameViewModel(
             initialValue = UiState.Loading
         )
 
-    val questsState: StateFlow<UiState<List<ProceduralQuest>>> = worldRepository.observeQuests(currentUserId)
+    val questsState: StateFlow<UiState<List<ProceduralQuest>>> = progressionRepository.observeQuests(currentUserId)
         .map<List<ProceduralQuest>, UiState<List<ProceduralQuest>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -106,7 +104,7 @@ class GameViewModel(
             initialValue = UiState.Loading
         )
 
-    val inventoryState: StateFlow<UiState<List<InventoryItem>>> = inventoryRepository.observeInventory(currentUserId)
+    val inventoryState: StateFlow<UiState<List<InventoryItem>>> = progressionRepository.observeInventory(currentUserId)
         .map<List<InventoryItem>, UiState<List<InventoryItem>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -123,7 +121,7 @@ class GameViewModel(
             initialValue = UiState.Loading
         )
 
-    val openBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = worldRepository.observeOpenBeacons()
+    val openBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = coopRepository.observeOpenBeacons()
         .map<List<CoopBeacon>, UiState<List<CoopBeacon>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -140,7 +138,7 @@ class GameViewModel(
             initialValue = UiState.Loading
         )
 
-    val myBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = worldRepository.observeMyBeacons(currentUserId)
+    val myBeaconsState: StateFlow<UiState<List<CoopBeacon>>> = coopRepository.observeMyBeacons(currentUserId)
         .map<List<CoopBeacon>, UiState<List<CoopBeacon>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -231,7 +229,7 @@ class GameViewModel(
         viewModelScope.launch {
             _isMutating.value = true
             val seed = System.currentTimeMillis() / 37L
-            worldRepository.generateProceduralQuest(seed)
+            progressionRepository.createProceduralQuest(seed)
                 .onSuccess { _toastEvents.tryEmit("New dark-realm contract posted.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to generate contract.") }
             _isMutating.value = false
@@ -241,7 +239,7 @@ class GameViewModel(
     fun claimQuest(profile: UserProfile, quest: ProceduralQuest) {
         viewModelScope.launch {
             _isMutating.value = true
-            worldRepository.claimQuestReward(profile, quest)
+            progressionRepository.claimQuestReward(profile, quest)
                 .onSuccess { _toastEvents.tryEmit("Claimed +${quest.rewardEmbers} Embers!") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to claim reward.") }
             _isMutating.value = false
@@ -260,7 +258,7 @@ class GameViewModel(
         }
         viewModelScope.launch {
             _isMutating.value = true
-            inventoryRepository.buyMarketItem(profile, item, existing, price, demand)
+            progressionRepository.buyMarketItem(profile, item, existing, price, demand)
                 .onSuccess { _toastEvents.tryEmit("Purchased ${item.name} for $price Embers.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Market purchase failed.") }
             _isMutating.value = false
@@ -280,19 +278,9 @@ class GameViewModel(
         val sellPrice = (price * 0.85f).toInt().coerceAtLeast(15)
         viewModelScope.launch {
             _isMutating.value = true
-            inventoryRepository.sellMarketItem(profile, existing, sellPrice, demand)
+            progressionRepository.sellMarketItem(profile, existing, sellPrice, demand)
                 .onSuccess { _toastEvents.tryEmit("Sold ${item.name} for +$sellPrice Embers.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Market sale failed.") }
-            _isMutating.value = false
-        }
-    }
-
-    fun deleteInventoryItem(itemKey: String) {
-        viewModelScope.launch {
-            _isMutating.value = true
-            inventoryRepository.deleteInventoryItem(itemKey)
-                .onSuccess { _toastEvents.tryEmit("Discarded item from inventory.") }
-                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to discard item.") }
             _isMutating.value = false
         }
     }
@@ -300,7 +288,7 @@ class GameViewModel(
     fun postBeacon(profile: UserProfile, bossId: String) {
         viewModelScope.launch {
             _isMutating.value = true
-            worldRepository.postCoopBeacon(profile, bossId, _worldWeather.value)
+            coopRepository.postCoopBeacon(profile, bossId, _worldWeather.value)
                 .onSuccess { _toastEvents.tryEmit("Co-op Summon Sign inscribed.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to post beacon.") }
             _isMutating.value = false
@@ -310,7 +298,7 @@ class GameViewModel(
     fun joinBeacon(beacon: CoopBeacon, profile: UserProfile) {
         viewModelScope.launch {
             _isMutating.value = true
-            worldRepository.joinCoopBeacon(beacon, profile)
+            coopRepository.joinCoopBeacon(beacon, profile)
                 .onSuccess { _toastEvents.tryEmit("Answered ${beacon.hostName}'s summon sign!") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Could not join beacon.") }
             _isMutating.value = false
@@ -320,7 +308,7 @@ class GameViewModel(
     fun dismissBeacon(beacon: CoopBeacon) {
         viewModelScope.launch {
             _isMutating.value = true
-            worldRepository.updateBeaconStatus(beacon, BeaconStatus.DISMISSED)
+            coopRepository.updateBeaconStatus(beacon, BeaconStatus.DISMISSED)
                 .onSuccess { _toastEvents.tryEmit("Summon sign extinguished.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to dismiss beacon.") }
             _isMutating.value = false
@@ -342,14 +330,14 @@ class GameViewModel(
             progressionRepository.recordCombatOutcome(currentProfile, bossId, victory, earnedEmbers, peakCombo)
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to save combat outcome.") }
             if (quests.isNotEmpty()) {
-                worldRepository.advanceQuestsAfterCombat(quests, bossId, victory, peakCombo, staggersLanded)
+                progressionRepository.advanceQuestsAfterCombat(quests, bossId, victory, peakCombo, staggersLanded)
             }
             if (victory) {
                 val activeSummon = beacons.firstOrNull {
                     it.bossId == bossId && it.statusEnum() == BeaconStatus.SUMMONED
                 }
                 if (activeSummon != null) {
-                    worldRepository.updateBeaconStatus(activeSummon, BeaconStatus.COMPLETED)
+                    coopRepository.updateBeaconStatus(activeSummon, BeaconStatus.COMPLETED)
                 }
             }
         }
