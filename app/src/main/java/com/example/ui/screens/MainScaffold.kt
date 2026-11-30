@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -13,14 +15,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Backpack
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SportsMartialArts
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Backpack
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SportsMartialArts
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -31,7 +48,10 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +73,8 @@ import com.example.R
 import com.example.data.model.GameCatalog
 import com.example.ui.combat.ArenaScreen
 import com.example.ui.theme.AshenBone
+import com.example.ui.theme.BrightEmber
+import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CrimsonBlood
 import com.example.ui.theme.IronSurface
 import com.example.ui.theme.MutedParchment
@@ -60,37 +82,77 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TarnishedGold
 import com.example.ui.viewmodel.GameViewModel
+import com.example.ui.viewmodel.StaminaViewModel
 import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.flow.merge
 
-const val ROUTE_SANCTUM = "sanctum"
-const val ROUTE_ARMORY = "armory"
+const val ROUTE_COMBAT = "combat"
+const val ROUTE_CHARACTER = "character"
+const val ROUTE_INVENTORY = "inventory"
 const val ROUTE_SKILLS = "skills"
+const val ROUTE_QUESTS = "quests"
 const val ROUTE_WORLD = "world"
 const val ROUTE_ARENA = "arena/{bossId}/{hasAlly}"
 
 private data class NavTab(
     val route: String,
     val labelRes: Int,
-    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
     val tag: String
 )
 
 private val mainTabs = listOf(
-    NavTab(ROUTE_SANCTUM, R.string.nav_sanctum, Icons.Filled.SportsMartialArts, "tab_sanctum"),
-    NavTab(ROUTE_ARMORY, R.string.nav_armory, Icons.Filled.Build, "tab_armory"),
-    NavTab(ROUTE_SKILLS, R.string.nav_skills, Icons.Filled.AutoAwesome, "tab_skills"),
-    NavTab(ROUTE_WORLD, R.string.nav_world, Icons.Filled.Explore, "tab_world")
+    NavTab(
+        route = ROUTE_COMBAT,
+        labelRes = R.string.nav_combat,
+        selectedIcon = Icons.Filled.SportsMartialArts,
+        unselectedIcon = Icons.Outlined.SportsMartialArts,
+        tag = "tab_combat"
+    ),
+    NavTab(
+        route = ROUTE_CHARACTER,
+        labelRes = R.string.nav_character,
+        selectedIcon = Icons.Filled.Person,
+        unselectedIcon = Icons.Outlined.Person,
+        tag = "tab_character"
+    ),
+    NavTab(
+        route = ROUTE_INVENTORY,
+        labelRes = R.string.nav_inventory,
+        selectedIcon = Icons.Filled.Backpack,
+        unselectedIcon = Icons.Outlined.Backpack,
+        tag = "tab_inventory"
+    ),
+    NavTab(
+        route = ROUTE_SKILLS,
+        labelRes = R.string.nav_skills,
+        selectedIcon = Icons.Filled.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
+        tag = "tab_skills"
+    ),
+    NavTab(
+        route = ROUTE_QUESTS,
+        labelRes = R.string.nav_quests,
+        selectedIcon = Icons.Filled.Assignment,
+        unselectedIcon = Icons.Outlined.Assignment,
+        tag = "tab_quests"
+    )
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScaffold(
     viewModel: GameViewModel,
+    staminaViewModel: StaminaViewModel,
     onSignOut: () -> Unit
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isInArena = currentRoute?.startsWith("arena/") == true
+    val isInMarket = currentRoute == ROUTE_WORLD
+    val activeTab = mainTabs.firstOrNull { it.route == currentRoute } ?: mainTabs.first()
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val questsState by viewModel.questsState.collectAsStateWithLifecycle()
@@ -100,10 +162,27 @@ fun MainScaffold(
     val activeWeather by viewModel.worldWeather.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
 
+    val currentProfile = (profileState as? UiState.Success)?.data
+    LaunchedEffect(currentProfile, activeWeather) {
+        if (currentProfile != null) {
+            staminaViewModel.syncModifiers(currentProfile, activeWeather)
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        viewModel.toastEvents.collect { msg ->
+    LaunchedEffect(viewModel, staminaViewModel) {
+        merge(viewModel.toastEvents, staminaViewModel.staminaEvents).collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val navigateToTab: (String) -> Unit = { route ->
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(ROUTE_COMBAT) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
 
@@ -118,6 +197,105 @@ fun MainScaffold(
             containerColor = ObsidianBg,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                if (!isInArena) {
+                    TopAppBar(
+                        navigationIcon = {
+                            if (isInMarket) {
+                                IconButton(
+                                    onClick = { navController.popBackStack() },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("market_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = TarnishedGold
+                                    )
+                                }
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = if (isInMarket) {
+                                        stringResource(R.string.nav_world).uppercase()
+                                    } else {
+                                        stringResource(activeTab.labelRes).uppercase()
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = TarnishedGold
+                                )
+                                Text(
+                                    text = currentProfile?.let { "${it.knightName} • Lvl ${it.level}" } ?: "Ashen Crown",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MutedParchment
+                                )
+                            }
+                        },
+                        actions = {
+                            if (!isInMarket) {
+                                IconButton(
+                                    onClick = { navigateToTab(ROUTE_WORLD) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("topbar_market_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Storefront,
+                                        contentDescription = "Open World Market",
+                                        tint = TarnishedGold
+                                    )
+                                }
+                            }
+                            if (currentProfile != null) {
+                                Surface(
+                                    color = IronSurface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .border(1.dp, CharcoalBorder, RoundedCornerShape(10.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Whatshot,
+                                            contentDescription = "Embers",
+                                            tint = BrightEmber,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${currentProfile.embers}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = BrightEmber
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = onSignOut,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = "Sign out",
+                                    tint = MutedParchment
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = SlateSurface,
+                            titleContentColor = TarnishedGold
+                        )
+                    )
+                }
+            },
             bottomBar = {
                 if (!useRail && !isInArena) {
                     NavigationBar(
@@ -128,16 +306,13 @@ fun MainScaffold(
                             val selected = currentRoute == tab.route
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(ROUTE_SANCTUM) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
+                                onClick = { navigateToTab(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
                                 },
-                                icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
                                 label = { Text(stringResource(tab.labelRes)) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = ObsidianBg,
@@ -156,7 +331,7 @@ fun MainScaffold(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(if (isInArena) androidx.compose.foundation.layout.PaddingValues(0.dp) else innerPadding)
+                    .padding(if (isInArena) PaddingValues(0.dp) else innerPadding)
             ) {
                 if (useRail && !isInArena) {
                     NavigationRail(
@@ -168,16 +343,13 @@ fun MainScaffold(
                             val selected = currentRoute == tab.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(ROUTE_SANCTUM) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
+                                onClick = { navigateToTab(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
                                 },
-                                icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
                                 label = { Text(stringResource(tab.labelRes)) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = ObsidianBg,
@@ -219,27 +391,27 @@ fun MainScaffold(
 
                         NavHost(
                             navController = navController,
-                            startDestination = ROUTE_SANCTUM,
+                            startDestination = ROUTE_COMBAT,
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            composable(ROUTE_SANCTUM) {
-                                SanctumScreen(
+                            composable(ROUTE_COMBAT) {
+                                CombatScreen(
                                     profile = profile,
                                     activeWeather = activeWeather,
                                     openBeacons = openBeacons,
                                     myBeacons = myBeacons,
+                                    staminaViewModel = staminaViewModel,
                                     onCycleWeather = viewModel::cycleWeather,
                                     onChallengeBoss = { boss, hasAlly ->
                                         navController.navigate("arena/${boss.id}/$hasAlly")
                                     },
                                     onPostBeacon = { boss -> viewModel.postBeacon(profile, boss.id) },
                                     onJoinBeacon = { beacon -> viewModel.joinBeacon(beacon, profile) },
-                                    onDismissBeacon = viewModel::dismissBeacon,
-                                    onSignOut = onSignOut
+                                    onDismissBeacon = viewModel::dismissBeacon
                                 )
                             }
 
-                            composable(ROUTE_ARMORY) {
+                            composable(ROUTE_CHARACTER) {
                                 CharacterScreen(
                                     profile = profile,
                                     isMutating = isMutating,
@@ -249,22 +421,60 @@ fun MainScaffold(
                                 )
                             }
 
+                            composable(ROUTE_INVENTORY) {
+                                InventoryScreen(
+                                    profile = profile,
+                                    activeWeather = activeWeather,
+                                    inventory = inventory,
+                                    isMutating = isMutating,
+                                    onSellItem = { catalogItem, existing ->
+                                        viewModel.sellItem(profile, catalogItem, existing)
+                                    },
+                                    onDiscardItem = { existing ->
+                                        viewModel.discardInventoryItem(existing)
+                                    },
+                                    onOpenMarket = { navigateToTab(ROUTE_WORLD) },
+                                    onOpenCharacter = { navigateToTab(ROUTE_CHARACTER) }
+                                )
+                            }
+
                             composable(ROUTE_SKILLS) {
-                                SkillsScreen(
+                                SkillTreeScreen(
                                     profile = profile,
                                     isMutating = isMutating,
-                                    onUnlockSkill = { node -> viewModel.unlockSkill(profile, node) }
+                                    onToggleSkill = { node -> viewModel.toggleSkill(profile, node) },
+                                    onRespecSkills = { viewModel.respecSkillTree(profile) }
+                                )
+                            }
+
+                            composable(ROUTE_QUESTS) {
+                                QuestsScreen(
+                                    profile = profile,
+                                    quests = quests,
+                                    inventory = inventory,
+                                    isMutating = isMutating,
+                                    onGenerateQuest = { archetype -> viewModel.generateNewQuest(archetype) },
+                                    onDeliverFetchItem = { quest, ownedItem ->
+                                        viewModel.deliverFetchQuestItem(quest, ownedItem)
+                                    },
+                                    onClaimQuest = { q -> viewModel.claimQuest(profile, q) },
+                                    onAbandonQuest = { q -> viewModel.abandonQuest(q) },
+                                    onOpenCombat = { navigateToTab(ROUTE_COMBAT) },
+                                    onOpenMarket = { navigateToTab(ROUTE_WORLD) }
                                 )
                             }
 
                             composable(ROUTE_WORLD) {
+                                BackHandler {
+                                    navController.popBackStack()
+                                }
                                 WorldScreen(
                                     profile = profile,
                                     activeWeather = activeWeather,
                                     quests = quests,
                                     inventory = inventory,
                                     isMutating = isMutating,
-                                    onGenerateQuest = viewModel::generateNewQuest,
+                                    onGenerateQuest = { viewModel.generateNewQuest() },
                                     onClaimQuest = { q -> viewModel.claimQuest(profile, q) },
                                     onBuyItem = { item, existing -> viewModel.buyItem(profile, item, existing) },
                                     onSellItem = { item, existing -> viewModel.sellItem(profile, item, existing) }
@@ -286,6 +496,7 @@ fun MainScaffold(
                                     boss = boss,
                                     weather = activeWeather,
                                     hasPhantomAlly = hasAlly,
+                                    staminaViewModel = staminaViewModel,
                                     onCombatCompleted = { victory, earned, peakCombo, staggers ->
                                         viewModel.recordCombatResult(boss.id, victory, earned, peakCombo, staggers)
                                     },

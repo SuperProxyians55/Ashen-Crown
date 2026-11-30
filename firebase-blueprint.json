@@ -56,7 +56,7 @@
         "targetBossId": { "type": "string" },
         "objectiveType": {
           "type": "string",
-          "enum": ["SLAY_BOSS", "COMBO_MASTERY", "IRON_PARRY"]
+          "enum": ["SLAY_BOSS", "FETCH_ITEM", "COMBO_MASTERY", "IRON_PARRY"]
         },
         "requiredValue": { "type": "integer" },
         "progressValue": { "type": "integer" },

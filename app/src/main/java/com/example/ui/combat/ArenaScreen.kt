@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +72,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BossDefinition
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
 import com.example.data.model.WeatherType
+import com.example.ui.viewmodel.CombatActionType
+import com.example.ui.viewmodel.StaminaViewModel
 import com.example.ui.theme.AshenBone
 import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
@@ -98,32 +102,129 @@ fun ArenaScreen(
     boss: BossDefinition,
     weather: WeatherType,
     hasPhantomAlly: Boolean,
+    staminaViewModel: StaminaViewModel,
     onCombatCompleted: (victory: Boolean, earnedEmbers: Long, peakCombo: Int, staggersLanded: Int) -> Unit,
     onExitArena: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
+    val staminaState by staminaViewModel.staminaState.collectAsStateWithLifecycle()
+    val comboState by staminaViewModel.comboState.collectAsStateWithLifecycle()
     var state by remember(boss.id, weather) {
         mutableStateOf(CombatEngine.createInitialState(profile, boss, weather, hasPhantomAlly))
     }
     var outcomeRecorded by remember(boss.id, weather) { mutableStateOf(false) }
 
+    val dispatchLightAttack = {
+        if (!state.combatEnded && (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)) {
+            val allowed = staminaViewModel.performComboAttack(CombatActionType.LIGHT_ATTACK)
+            val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            val updatedCombo = staminaViewModel.comboState.value
+            state = if (allowed) {
+                CombatEngine.triggerLightAttack(state.copy(playerStamina = Float.MAX_VALUE), profile)
+                    .copy(
+                        playerStamina = updatedStam,
+                        comboMultiplier = updatedCombo.damageMultiplier,
+                        comboDecayTimer = updatedCombo.decayRemaining
+                    )
+            } else {
+                CombatEngine.triggerLightAttack(state.copy(playerStamina = 0f), profile)
+                    .copy(playerStamina = updatedStam)
+            }
+        }
+    }
+
+    val dispatchHeavyAttack = {
+        if (!state.combatEnded && (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)) {
+            val allowed = staminaViewModel.performComboAttack(CombatActionType.HEAVY_ATTACK)
+            val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            val updatedCombo = staminaViewModel.comboState.value
+            state = if (allowed) {
+                CombatEngine.triggerHeavyAttack(state.copy(playerStamina = Float.MAX_VALUE), profile)
+                    .copy(
+                        playerStamina = updatedStam,
+                        comboMultiplier = updatedCombo.damageMultiplier,
+                        comboDecayTimer = updatedCombo.decayRemaining
+                    )
+            } else {
+                CombatEngine.triggerHeavyAttack(state.copy(playerStamina = 0f), profile)
+                    .copy(playerStamina = updatedStam)
+            }
+        }
+    }
+
+    val dispatchDodge = {
+        if (!state.combatEnded && state.actionState != PlayerActionState.DODGE_ROLL && state.actionState != PlayerActionState.HIT_STUN) {
+            val allowed = staminaViewModel.consumeStamina(CombatActionType.DODGE_ROLL)
+            val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            state = if (allowed) {
+                CombatEngine.triggerDodge(state.copy(playerStamina = Float.MAX_VALUE), profile)
+                    .copy(playerStamina = updatedStam)
+            } else {
+                CombatEngine.triggerDodge(state.copy(playerStamina = 0f), profile)
+                    .copy(playerStamina = updatedStam)
+            }
+        }
+    }
+
     BackHandler {
         onExitArena()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            staminaViewModel.startAutoRegenLoop()
+        }
     }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
 
-    // Real-time 60fps combat loop
+    // Real-time 60fps combat loop powered by StaminaViewModel
     LaunchedEffect(boss.id, weather) {
+        staminaViewModel.stopAutoRegenLoop()
+        staminaViewModel.resetForEncounter(profile, weather)
         var lastTime = withFrameNanos { it }
         while (!state.combatEnded) {
             val now = withFrameNanos { it }
-            val dt = (now - lastTime) / 1_000_000_000f
+            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
             lastTime = now
-            state = CombatEngine.stepCombat(state, dt, profile, boss, weather)
+
+            staminaViewModel.setAttacking(
+                state.actionState == PlayerActionState.LIGHT_ATTACK ||
+                    state.actionState == PlayerActionState.HEAVY_ATTACK
+            )
+            staminaViewModel.setGuardActive(state.actionState == PlayerActionState.GUARDING)
+            staminaViewModel.tick(dt)
+
+            val preStepStamina = state.playerStamina
+            val preActionState = state.actionState
+            val stepped = CombatEngine.stepCombat(
+                current = state,
+                dtRaw = dt,
+                profile = profile,
+                boss = boss,
+                weather = weather,
+                externalStamina = true,
+                externalCombo = true
+            )
+            if (stepped.playerStamina < preStepStamina) {
+                val guardDrain = preStepStamina - stepped.playerStamina
+                staminaViewModel.consumeStamina(CombatActionType.GUARD_BLOCK, customCost = guardDrain)
+            }
+            if (stepped.actionState == PlayerActionState.HIT_STUN && preActionState != PlayerActionState.HIT_STUN) {
+                staminaViewModel.breakCombo()
+            }
+            val latestStamina = staminaViewModel.staminaState.value
+            val latestCombo = staminaViewModel.comboState.value
+            state = stepped.copy(
+                playerStamina = latestStamina.currentStamina,
+                playerMaxStamina = latestStamina.maxStamina,
+                comboMultiplier = latestCombo.damageMultiplier,
+                comboDecayTimer = latestCombo.decayRemaining,
+                peakComboReached = maxOf(stepped.peakComboReached, latestCombo.peakMultiplier.toInt())
+            )
         }
     }
 
@@ -163,13 +264,13 @@ fun ArenaScreen(
                                 state = state.copy(moveInput = 1f); true
                             }
                             KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_J -> {
-                                state = CombatEngine.triggerLightAttack(state, profile); true
+                                dispatchLightAttack(); true
                             }
                             KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_K -> {
-                                state = CombatEngine.triggerHeavyAttack(state, profile); true
+                                dispatchHeavyAttack(); true
                             }
                             KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_SPACE -> {
-                                state = CombatEngine.triggerDodge(state, profile); true
+                                dispatchDodge(); true
                             }
                             KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_L -> {
                                 state = CombatEngine.setGuard(state, true); true
@@ -569,20 +670,46 @@ fun ArenaScreen(
 
                 // Combo Multiplier Pill
                 Surface(
-                    color = if (state.comboMultiplier >= 2.0f) BrightEmber.copy(alpha = 0.2f) else IronSurface.copy(alpha = 0.85f),
+                    color = if (comboState.damageMultiplier >= 1.75f) BrightEmber.copy(alpha = 0.22f) else IronSurface.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.border(
-                        1.dp,
-                        if (state.comboMultiplier >= 2.0f) BrightEmber else CharcoalBorder,
-                        RoundedCornerShape(12.dp)
-                    )
+                    modifier = Modifier
+                        .border(
+                            1.dp,
+                            if (comboState.damageMultiplier >= 1.75f) BrightEmber else CharcoalBorder,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .testTag("arena_combo_pill")
                 ) {
-                    Text(
-                        text = String.format("%.2fx COMBO", state.comboMultiplier),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (state.comboMultiplier >= 2.0f) BrightEmber else TarnishedGold,
+                    Column(
+                        horizontalAlignment = Alignment.End,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    ) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.2fx COMBO", comboState.damageMultiplier),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (comboState.damageMultiplier >= 1.75f) BrightEmber else TarnishedGold
+                        )
+                        if (comboState.isComboActive) {
+                            Text(
+                                text = buildString {
+                                    append(comboState.sequenceNotation())
+                                    comboState.activeChainName?.let { append(" • $it") }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AshenBone
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            LinearProgressIndicator(
+                                progress = { comboState.decayProgress },
+                                modifier = Modifier
+                                    .width(86.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = BrightEmber,
+                                trackColor = ObsidianBg
+                            )
+                        }
+                    }
                 }
             }
 
@@ -647,17 +774,21 @@ fun ArenaScreen(
                     )
                     Spacer(modifier = Modifier.height(5.dp))
                     Text(
-                        text = "STAMINA ${state.playerStamina.toInt()}/${state.playerMaxStamina.toInt()}",
+                        text = if (staminaState.isExhausted) {
+                            "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()} • EXHAUSTED"
+                        } else {
+                            "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MutedParchment
+                        color = if (staminaState.isExhausted) PoiseAmber else MutedParchment
                     )
                     LinearProgressIndicator(
-                        progress = { (state.playerStamina / state.playerMaxStamina).coerceIn(0f, 1f) },
+                        progress = { staminaState.progress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(RoundedCornerShape(4.dp)),
-                        color = StaminaEmerald,
+                        color = if (staminaState.isExhausted) PoiseAmber else StaminaEmerald,
                         trackColor = IronSurface
                     )
                 }
@@ -733,7 +864,7 @@ fun ArenaScreen(
                         testTag = "arena_dodge_button"
                     ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state = CombatEngine.triggerDodge(state, profile)
+                        dispatchDodge()
                     }
                     ActionCombatButton(
                         label = "LIGHT",
@@ -742,7 +873,7 @@ fun ArenaScreen(
                         testTag = "arena_light_button"
                     ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state = CombatEngine.triggerLightAttack(state, profile)
+                        dispatchLightAttack()
                     }
                     ActionCombatButton(
                         label = "HEAVY",
@@ -751,7 +882,7 @@ fun ArenaScreen(
                         testTag = "arena_heavy_button"
                     ) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        state = CombatEngine.triggerHeavyAttack(state, profile)
+                        dispatchHeavyAttack()
                     }
                 }
             }
@@ -827,6 +958,7 @@ fun ArenaScreen(
                         Button(
                             onClick = {
                                 outcomeRecorded = false
+                                staminaViewModel.resetForEncounter(profile, weather)
                                 state = CombatEngine.createInitialState(profile, boss, weather, hasPhantomAlly)
                             },
                             colors = ButtonDefaults.buttonColors(

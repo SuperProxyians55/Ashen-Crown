@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,32 +24,40 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsMartialArts
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BeaconStatus
 import com.example.data.model.BossDefinition
 import com.example.data.model.CoopBeacon
@@ -57,28 +69,47 @@ import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CrimsonBlood
 import com.example.ui.theme.IronSurface
+import com.example.ui.theme.MistCyan
 import com.example.ui.theme.MutedParchment
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PhantomGold
+import com.example.ui.theme.PoiseAmber
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.StaminaEmerald
+import com.example.ui.theme.StormIndigo
 import com.example.ui.theme.TarnishedGold
+import com.example.ui.combat.ComboState
+import com.example.ui.viewmodel.CombatActionType
+import com.example.ui.viewmodel.StaminaState
+import com.example.ui.viewmodel.StaminaViewModel
+import java.util.Locale
 
 @Composable
-fun SanctumScreen(
+fun CombatScreen(
     profile: UserProfile,
     activeWeather: WeatherType,
     openBeacons: List<CoopBeacon>,
     myBeacons: List<CoopBeacon>,
+    staminaViewModel: StaminaViewModel,
     onCycleWeather: () -> Unit,
     onChallengeBoss: (BossDefinition, Boolean) -> Unit,
     onPostBeacon: (BossDefinition) -> Unit,
     onJoinBeacon: (CoopBeacon) -> Unit,
     onDismissBeacon: (CoopBeacon) -> Unit,
-    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val staminaState by staminaViewModel.staminaState.collectAsStateWithLifecycle()
+    val comboState by staminaViewModel.comboState.collectAsStateWithLifecycle()
     val activeSummonedBeacon = myBeacons.firstOrNull { it.statusEnum() == BeaconStatus.SUMMONED }
+
+    LaunchedEffect(Unit) {
+        staminaViewModel.startAutoRegenLoop()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            staminaViewModel.setGuardActive(false)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -93,7 +124,7 @@ fun SanctumScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
         ) {
-            // Knight Banner Header
+            // Knight Combat Summary + Weather Bar
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -103,36 +134,16 @@ fun SanctumScreen(
                         .border(1.dp, CharcoalBorder, RoundedCornerShape(16.dp))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = profile.knightName,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = TarnishedGold
-                                )
-                                Text(
-                                    text = "Lvl ${profile.level} ${profile.originEnum().displayName} • ${profile.weaponEnum().displayName} +${profile.weaponLevel}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedParchment
-                                )
-                            }
-                            IconButton(
-                                onClick = onSignOut,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = "Sign out",
-                                    tint = MutedParchment
-                                )
-                            }
-                        }
+                        Text(
+                            text = profile.knightName,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TarnishedGold
+                        )
+                        Text(
+                            text = "Lvl ${profile.level} ${profile.originEnum().displayName} • ${profile.weaponEnum().displayName} +${profile.weaponLevel}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedParchment
+                        )
 
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -140,14 +151,13 @@ fun SanctumScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            StatPill("EMBERS", "${profile.embers}", BrightEmber, Modifier.weight(1f))
-                            StatPill("BEST COMBO", "${profile.bestCombo}x", TarnishedGold, Modifier.weight(1f))
-                            StatPill("KILLS", "${profile.totalBossKills}", CrimsonBlood, Modifier.weight(1f))
+                            CombatStatPill("ATTACK", "${profile.effectiveAttackPower()}", BrightEmber, Modifier.weight(1f))
+                            CombatStatPill("BEST COMBO", "${profile.bestCombo}x", TarnishedGold, Modifier.weight(1f))
+                            CombatStatPill("KILLS", "${profile.totalBossKills}", CrimsonBlood, Modifier.weight(1f))
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Dynamic Weather Bar
                         Surface(
                             onClick = onCycleWeather,
                             color = IronSurface,
@@ -192,6 +202,23 @@ fun SanctumScreen(
                 }
             }
 
+            // Live Stamina Readiness & Combo Chain Drill
+            item {
+                StaminaReadinessCard(
+                    staminaState = staminaState,
+                    comboState = comboState,
+                    onPerformAction = { action ->
+                        if (action == CombatActionType.LIGHT_ATTACK || action == CombatActionType.HEAVY_ATTACK) {
+                            staminaViewModel.performComboAttack(action)
+                        } else {
+                            staminaViewModel.consumeStamina(action)
+                        }
+                    },
+                    onToggleGuard = { staminaViewModel.setGuardActive(!staminaState.isGuardActive) },
+                    onBreakCombo = { staminaViewModel.breakCombo() }
+                )
+            }
+
             if (activeSummonedBeacon != null) {
                 item {
                     Surface(
@@ -233,7 +260,6 @@ fun SanctumScreen(
                 )
             }
 
-            // Boss Cards
             items(GameCatalog.bosses, key = { it.id }) { boss ->
                 val isDefeated = boss.id in profile.defeatedBosses
                 val hasAllyForBoss = myBeacons.any {
@@ -305,11 +331,251 @@ fun SanctumScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatPill(
+private fun StaminaReadinessCard(
+    staminaState: StaminaState,
+    comboState: ComboState,
+    onPerformAction: (CombatActionType) -> Unit,
+    onToggleGuard: () -> Unit,
+    onBreakCombo: () -> Unit
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = staminaState.progress,
+        animationSpec = spring(stiffness = 500f),
+        label = "stamina_bar_progress"
+    )
+    val barColor = when {
+        staminaState.isExhausted -> PoiseAmber
+        staminaState.isGuardActive -> StormIndigo
+        else -> StaminaEmerald
+    }
+    val statusText = when {
+        staminaState.isExhausted -> "EXHAUSTED • RECOVERING"
+        staminaState.regenDelayRemaining > 0f -> String.format(Locale.US, "DELAY %.1fs", staminaState.regenDelayRemaining)
+        staminaState.isRegenerating -> String.format(Locale.US, "REGEN +%.0f/s", staminaState.effectiveRegenPerSecond)
+        else -> "READY"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (staminaState.isExhausted) PoiseAmber else CharcoalBorder, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("STAMINA & COMBAT DRILL", style = MaterialTheme.typography.titleMedium, color = TarnishedGold)
+                    Text(
+                        text = "${staminaState.currentStamina.toInt()} / ${staminaState.maxStamina.toInt()} • ${staminaState.lastActionLabel ?: "Test stamina cost & recovery"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedParchment
+                    )
+                }
+                Surface(
+                    color = barColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = barColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .testTag("combat_stamina_bar"),
+                color = barColor,
+                trackColor = IronSurface
+            )
+
+            // Live Combo Chain Readout
+            Surface(
+                color = IronSurface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        if (comboState.activeChainName != null) BrightEmber else CharcoalBorder,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .testTag("drill_combo_panel")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (comboState.isComboActive) {
+                                    "CHAIN: ${comboState.sequenceNotation()}"
+                                } else {
+                                    "COMBO CHAIN: IDLE"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (comboState.isComboActive) AshenBone else MutedParchment
+                            )
+                            Text(
+                                text = comboState.activeChainName?.let {
+                                    "Pattern: $it (+${String.format(Locale.US, "%.2f", comboState.patternBonusMultiplier)}x)"
+                                } ?: "Chain Light & Heavy attacks (e.g. L → L → H) using stamina",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (comboState.activeChainName != null) BrightEmber else MutedParchment
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                color = if (comboState.damageMultiplier > 1.0f) {
+                                    BrightEmber.copy(alpha = 0.2f)
+                                } else {
+                                    SlateSurface
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%.2fx DMG", comboState.damageMultiplier),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (comboState.damageMultiplier > 1.0f) BrightEmber else TarnishedGold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                        .testTag("drill_combo_multiplier")
+                                )
+                            }
+                            if (comboState.isComboActive) {
+                                OutlinedButton(
+                                    onClick = onBreakCombo,
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("drill_combo_reset")
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = MutedParchment)
+                                }
+                            }
+                        }
+                    }
+
+                    if (comboState.isComboActive) {
+                        LinearProgressIndicator(
+                            progress = { comboState.decayProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = BrightEmber,
+                            trackColor = ObsidianBg
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onPerformAction(CombatActionType.LIGHT_ATTACK) },
+                    enabled = staminaState.canPerform(CombatActionType.LIGHT_ATTACK),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_light_attack")
+                ) {
+                    Text(
+                        text = "Light (-${staminaState.actionCost(CombatActionType.LIGHT_ATTACK).toInt()})",
+                        color = if (staminaState.canPerform(CombatActionType.LIGHT_ATTACK)) TarnishedGold else MutedParchment
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onPerformAction(CombatActionType.HEAVY_ATTACK) },
+                    enabled = staminaState.canPerform(CombatActionType.HEAVY_ATTACK),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_heavy_attack")
+                ) {
+                    Text(
+                        text = "Heavy (-${staminaState.actionCost(CombatActionType.HEAVY_ATTACK).toInt()})",
+                        color = if (staminaState.canPerform(CombatActionType.HEAVY_ATTACK)) BrightEmber else MutedParchment
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onPerformAction(CombatActionType.DODGE_ROLL) },
+                    enabled = staminaState.canPerform(CombatActionType.DODGE_ROLL),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_dodge")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DirectionsRun,
+                        contentDescription = null,
+                        tint = if (staminaState.canPerform(CombatActionType.DODGE_ROLL)) MistCyan else MutedParchment,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Dodge (-${staminaState.actionCost(CombatActionType.DODGE_ROLL).toInt()})",
+                        color = if (staminaState.canPerform(CombatActionType.DODGE_ROLL)) MistCyan else MutedParchment
+                    )
+                }
+
+                FilterChip(
+                    selected = staminaState.isGuardActive,
+                    onClick = onToggleGuard,
+                    leadingIcon = {
+                        Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(if (staminaState.isGuardActive) "Guarding (35% Regen)" else "Guard Stance") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = StormIndigo,
+                        selectedLabelColor = AshenBone,
+                        selectedLeadingIconColor = TarnishedGold,
+                        containerColor = IronSurface,
+                        labelColor = MutedParchment
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_guard_toggle")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CombatStatPill(
     label: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     Column(

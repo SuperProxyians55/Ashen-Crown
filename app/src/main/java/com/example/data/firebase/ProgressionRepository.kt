@@ -14,6 +14,7 @@ import com.example.data.model.SkillNode
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
 import com.example.data.model.WeatherType
+import com.example.data.quest.QuestGenerator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+import kotlin.random.Random
 
 /**
  * Coroutine-based Firestore repository performing CRUD operations for
@@ -37,7 +39,8 @@ import java.util.UUID
  */
 class ProgressionRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val questGenerator: QuestGenerator = QuestGenerator()
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -212,33 +215,66 @@ class ProgressionRepository(
     }
 
     suspend fun unlockSkillNode(profile: UserProfile, node: SkillNode): Result<Unit> {
+        if (node.id in profile.unlockedSkills) {
+            return Result.failure(IllegalArgumentException("Skill already unlocked."))
+        }
+        return toggleSkillNode(profile, node).map { Unit }
+    }
+
+    suspend fun toggleSkillNode(
+        profile: UserProfile,
+        node: SkillNode
+    ): Result<GameCatalog.SkillTogglePlan> {
         var docPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
-            require(node.id !in profile.unlockedSkills) { "Skill already unlocked." }
-            require(node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills) {
-                "Prerequisite skill required."
-            }
-            require(profile.skillPoints >= node.costPoints) { "Not enough Skill Points." }
-            require(profile.unlockedSkills.size < 30) { "Skill cap reached." }
-
-            val updatedSkills = profile.unlockedSkills + node.id
+            val plan = GameCatalog.computeSkillToggle(profile, node).getOrThrow()
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
             docRef.update(
                 mapOf(
                     "level" to profile.level,
                     "embers" to profile.embers,
-                    "skillPoints" to (profile.skillPoints - node.costPoints).coerceAtLeast(0L),
+                    "skillPoints" to plan.updatedAttributePoints,
                     "weaponLevel" to profile.weaponLevel,
                     "armorLevel" to profile.armorLevel,
                     "maxHealthBonus" to profile.maxHealthBonus,
                     "maxStaminaBonus" to profile.maxStaminaBonus,
-                    "unlockedSkills" to updatedSkills,
+                    "unlockedSkills" to plan.updatedSkills,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            Result.success(Unit)
+            Result.success(plan)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetAllSkills(profile: UserProfile): Result<GameCatalog.SkillTogglePlan> {
+        var docPath = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            require(profile.unlockedSkills.isNotEmpty()) { "No skills are currently unlocked." }
+            val plan = GameCatalog.computeSkillRespec(profile)
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "level" to profile.level,
+                    "embers" to profile.embers,
+                    "skillPoints" to plan.updatedAttributePoints,
+                    "weaponLevel" to profile.weaponLevel,
+                    "armorLevel" to profile.armorLevel,
+                    "maxHealthBonus" to profile.maxHealthBonus,
+                    "maxStaminaBonus" to profile.maxStaminaBonus,
+                    "unlockedSkills" to plan.updatedSkills,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(plan)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -593,28 +629,32 @@ class ProgressionRepository(
     }
 
     suspend fun createProceduralQuest(seedHint: Long): Result<Unit> {
+        val seededGenerator = QuestGenerator(Random(seedHint))
+        val spec = seededGenerator.generateRandomTask()
+        return storeGeneratedQuest(spec).map { Unit }
+    }
+
+    suspend fun generateAndStoreQuest(
+        archetype: QuestGenerator.TaskArchetype? = null,
+        activeWeather: WeatherType? = null
+    ): Result<ProceduralQuest> {
+        val spec = questGenerator.generateRandomTask(
+            preferredArchetype = archetype,
+            activeWeather = activeWeather
+        )
+        return storeGeneratedQuest(spec)
+    }
+
+    suspend fun storeGeneratedQuest(spec: QuestGenerator.GeneratedQuestSpec): Result<ProceduralQuest> {
         var docPath = "users/unauthenticated/quests"
         return try {
             val uid = requireUserId()
-            val boss = GameCatalog.bosses[(seedHint % GameCatalog.bosses.size).toInt()]
-            val weather = WeatherType.entries[((seedHint / 3) % WeatherType.entries.size).toInt()]
-            val objective = QuestObjectiveType.entries[((seedHint / 5) % QuestObjectiveType.entries.size).toInt()]
-            val required = when (objective) {
-                QuestObjectiveType.SLAY_BOSS -> 1L
-                QuestObjectiveType.COMBO_MASTERY -> 3L
-                QuestObjectiveType.IRON_PARRY -> 2L
-            }
-            val reward = when (objective) {
-                QuestObjectiveType.SLAY_BOSS -> (boss.rewardEmbers * 0.85).toLong()
-                QuestObjectiveType.COMBO_MASTERY -> 240L
-                QuestObjectiveType.IRON_PARRY -> 280L
-            }.coerceIn(10L, 50000L)
-
-            val title = when (objective) {
-                QuestObjectiveType.SLAY_BOSS -> "Purge ${boss.name} in ${weather.displayName}"
-                QuestObjectiveType.COMBO_MASTERY -> "Chain 3x Combo at ${boss.region}"
-                QuestObjectiveType.IRON_PARRY -> "Shatter ${boss.name}'s Poise"
-            }.take(80)
+            val sanitizedTitle = spec.title.trim().take(80)
+            require(sanitizedTitle.length >= 3) { "Quest title too short." }
+            require(spec.region.length in 3..40) { "Invalid quest region." }
+            require(spec.targetId.length in 1..40) { "Invalid quest target." }
+            val required = spec.requiredValue.coerceIn(1L, 50L)
+            val reward = spec.rewardEmbers.coerceIn(10L, 50000L)
 
             val questId = "q_${UUID.randomUUID().toString().replace("-", "").take(12)}"
             val docRef = db.collection("users").document(uid).collection("quests").document(questId)
@@ -622,11 +662,11 @@ class ProgressionRepository(
             docRef.set(
                 mapOf(
                     "userId" to uid,
-                    "title" to title,
-                    "region" to boss.region,
-                    "weather" to weather.name,
-                    "targetBossId" to boss.id,
-                    "objectiveType" to objective.name,
+                    "title" to sanitizedTitle,
+                    "region" to spec.region,
+                    "weather" to spec.weather.name,
+                    "targetBossId" to spec.targetId,
+                    "objectiveType" to spec.objectiveType.name,
                     "requiredValue" to required,
                     "progressValue" to 0L,
                     "rewardEmbers" to reward,
@@ -635,11 +675,76 @@ class ProgressionRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            Result.success(Unit)
+            Result.success(
+                ProceduralQuest(
+                    id = questId,
+                    userId = uid,
+                    title = sanitizedTitle,
+                    region = spec.region,
+                    weather = spec.weather.name,
+                    targetBossId = spec.targetId,
+                    objectiveType = spec.objectiveType.name,
+                    requiredValue = required,
+                    progressValue = 0L,
+                    rewardEmbers = reward,
+                    status = QuestStatus.ACTIVE.name
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deliverFetchQuestItem(
+        quest: ProceduralQuest,
+        ownedItem: InventoryItem
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated/quests/${quest.id}"
+        return try {
+            val uid = requireUserId()
+            require(quest.objectiveEnum() == QuestObjectiveType.FETCH_ITEM) { "Not a fetch quest." }
+            require(quest.statusEnum() == QuestStatus.ACTIVE) { "Quest is not active." }
+            require(ownedItem.itemKey == quest.targetBossId && ownedItem.quantity > 0L) {
+                "Required item not in satchel."
+            }
+
+            val remainingNeeded = (quest.requiredValue - quest.progressValue).coerceAtLeast(1L)
+            val deliveredCount = minOf(ownedItem.quantity, remainingNeeded)
+            val nextInventoryQty = (ownedItem.quantity - deliveredCount).coerceAtLeast(0L)
+            val itemRef = db.collection("users").document(uid).collection("inventory").document(ownedItem.itemKey)
+            docPath = itemRef.path
+            if (nextInventoryQty == 0L) {
+                itemRef.delete().await()
+            } else {
+                itemRef.update(
+                    mapOf(
+                        "quantity" to nextInventoryQty,
+                        "avgPurchasePrice" to ownedItem.avgPurchasePrice.coerceIn(1L, 100000L),
+                        "marketDemandIndex" to ownedItem.marketDemandIndex.coerceIn(50L, 200L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val nextProgress = (quest.progressValue + deliveredCount).coerceAtMost(quest.requiredValue)
+            val nextStatus = if (nextProgress >= quest.requiredValue) QuestStatus.COMPLETED.name else QuestStatus.ACTIVE.name
+            val questRef = db.collection("users").document(uid).collection("quests").document(quest.id)
+            docPath = questRef.path
+            questRef.update(
+                mapOf(
+                    "progressValue" to nextProgress,
+                    "status" to nextStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -684,12 +789,14 @@ class ProgressionRepository(
             val uid = requireUserId()
             for (quest in quests) {
                 if (quest.statusEnum() != QuestStatus.ACTIVE) continue
+                if (quest.objectiveEnum().isFetchTask()) continue
                 if (quest.targetBossId != bossId) continue
 
                 val delta = when (quest.objectiveEnum()) {
                     QuestObjectiveType.SLAY_BOSS -> if (victory) 1L else 0L
                     QuestObjectiveType.COMBO_MASTERY -> if (peakCombo >= 3) 3L else peakCombo.toLong()
                     QuestObjectiveType.IRON_PARRY -> staggersLanded.toLong()
+                    QuestObjectiveType.FETCH_ITEM -> 0L
                 }
                 if (delta <= 0L) continue
 

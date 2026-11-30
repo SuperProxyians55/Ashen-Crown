@@ -201,6 +201,25 @@ test("ProceduralQuest subcollection: owner CRUD, list query, terminal CLAIMED lo
     })
   );
 
+  // Fetch quest creation & progression
+  const fetchQuestRef = aliceDb.collection("users").doc(ALICE_UID).collection("quests").doc("quest_fetch_1");
+  await assertSucceeds(
+    fetchQuestRef.set({
+      userId: ALICE_UID,
+      title: "Recover 2x Cinder Titanite Shard from Ashfall Keep",
+      region: "Ashfall Keep",
+      weather: "ASHFALL",
+      targetBossId: "cinder_shard",
+      objectiveType: "FETCH_ITEM",
+      requiredValue: 2,
+      progressValue: 0,
+      rewardEmbers: 320,
+      status: "ACTIVE",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
   // Cross-user denial
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("quests").get());
 });

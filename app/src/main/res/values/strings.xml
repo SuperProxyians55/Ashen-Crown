@@ -3,8 +3,10 @@
     <string name="auth_title">ASHEN CROWN</string>
     <string name="auth_subtitle">Rise, Tarnished Knight. Conquer the Storm-Forged Citadel.</string>
     <string name="sign_in_google">Sign in with Google</string>
-    <string name="nav_sanctum">Sanctum</string>
-    <string name="nav_armory">Forge</string>
+    <string name="nav_combat">Combat</string>
+    <string name="nav_character">Character</string>
+    <string name="nav_inventory">Inventory</string>
     <string name="nav_skills">Skills</string>
-    <string name="nav_world">World</string>
+    <string name="nav_quests">Quests</string>
+    <string name="nav_world">Market</string>
 </resources>

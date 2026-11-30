@@ -25,6 +25,7 @@ import com.example.ui.auth.AuthViewModel
 import com.example.ui.screens.MainScaffold
 import com.example.ui.theme.AshenCrownTheme
 import com.example.ui.viewmodel.GameViewModel
+import com.example.ui.viewmodel.StaminaViewModel
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
@@ -79,8 +80,10 @@ fun AppNavigation(
                         }
                     }
                 )
+                val staminaViewModel: StaminaViewModel = viewModel(key = "stamina_$uid")
                 MainScaffold(
                     viewModel = gameViewModel,
+                    staminaViewModel = staminaViewModel,
                     onSignOut = {
                         authViewModel.signOut {
                             credentialManager.clearCredentialState(ClearCredentialStateRequest())

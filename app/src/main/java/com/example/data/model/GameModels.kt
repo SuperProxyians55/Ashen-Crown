@@ -63,8 +63,12 @@ enum class PreferredWeather(val displayName: String) {
 
 enum class QuestObjectiveType(val label: String) {
     SLAY_BOSS("Slay Warden"),
+    FETCH_ITEM("Fetch Material"),
     COMBO_MASTERY("Reach Combo Multiplier"),
-    IRON_PARRY("Land Stagger / Riposte")
+    IRON_PARRY("Land Stagger / Riposte");
+
+    fun isFetchTask(): Boolean = this == FETCH_ITEM
+    fun isDefeatTask(): Boolean = this != FETCH_ITEM
 }
 
 enum class QuestStatus {
@@ -212,6 +216,75 @@ object GameCatalog {
         val demandIndex = ((weatherMod + cycleMod) / 2).coerceIn(70, 175)
         val price = ((item.basePrice * demandIndex) / 100).coerceAtLeast(25)
         return price to demandIndex
+    }
+
+    data class SkillTogglePlan(
+        val unlockedNow: Boolean,
+        val updatedSkills: List<String>,
+        val updatedAttributePoints: Long,
+        val affectedSkillCount: Int
+    )
+
+    fun computeSkillToggle(profile: UserProfile, node: SkillNode): Result<SkillTogglePlan> {
+        val isUnlocked = node.id in profile.unlockedSkills
+        return if (!isUnlocked) {
+            if (node.prerequisiteId != null && node.prerequisiteId !in profile.unlockedSkills) {
+                val prereqName = skills.firstOrNull { it.id == node.prerequisiteId }?.name ?: "prerequisite"
+                return Result.failure(IllegalArgumentException("Unlock $prereqName first."))
+            }
+            if (profile.skillPoints < node.costPoints) {
+                return Result.failure(IllegalArgumentException("Requires ${node.costPoints} Attribute Points."))
+            }
+            if (profile.unlockedSkills.size >= 30) {
+                return Result.failure(IllegalArgumentException("Skill cap reached."))
+            }
+            Result.success(
+                SkillTogglePlan(
+                    unlockedNow = true,
+                    updatedSkills = profile.unlockedSkills + node.id,
+                    updatedAttributePoints = (profile.skillPoints - node.costPoints).coerceAtLeast(0L),
+                    affectedSkillCount = 1
+                )
+            )
+        } else {
+            val toRemove = mutableSetOf(node.id)
+            var added = true
+            while (added) {
+                added = false
+                for (candidate in skills) {
+                    if (candidate.id in profile.unlockedSkills &&
+                        candidate.id !in toRemove &&
+                        candidate.prerequisiteId in toRemove
+                    ) {
+                        toRemove.add(candidate.id)
+                        added = true
+                    }
+                }
+            }
+            val refundedPoints = skills
+                .filter { it.id in toRemove }
+                .sumOf { it.costPoints.toLong() }
+            Result.success(
+                SkillTogglePlan(
+                    unlockedNow = false,
+                    updatedSkills = profile.unlockedSkills.filterNot { it in toRemove },
+                    updatedAttributePoints = (profile.skillPoints + refundedPoints).coerceAtMost(999L),
+                    affectedSkillCount = toRemove.size
+                )
+            )
+        }
+    }
+
+    fun computeSkillRespec(profile: UserProfile): SkillTogglePlan {
+        val refundedPoints = skills
+            .filter { it.id in profile.unlockedSkills }
+            .sumOf { it.costPoints.toLong() }
+        return SkillTogglePlan(
+            unlockedNow = false,
+            updatedSkills = emptyList(),
+            updatedAttributePoints = (profile.skillPoints + refundedPoints).coerceAtMost(999L),
+            affectedSkillCount = profile.unlockedSkills.size
+        )
     }
 }
 

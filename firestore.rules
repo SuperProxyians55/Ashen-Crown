@@ -69,7 +69,7 @@ service cloud.firestore {
              data.region is string && data.region.size() >= 3 && data.region.size() <= 40 &&
              isValidWeather(data.weather) &&
              data.targetBossId is string && data.targetBossId.size() >= 1 && data.targetBossId.size() <= 40 &&
-             data.objectiveType in ['SLAY_BOSS', 'COMBO_MASTERY', 'IRON_PARRY'] &&
+             data.objectiveType in ['SLAY_BOSS', 'FETCH_ITEM', 'COMBO_MASTERY', 'IRON_PARRY'] &&
              data.requiredValue is int && data.requiredValue >= 1 && data.requiredValue <= 50 &&
              data.progressValue is int && data.progressValue >= 0 && data.progressValue <= 50 &&
              data.rewardEmbers is int && data.rewardEmbers >= 10 && data.rewardEmbers <= 50000 &&

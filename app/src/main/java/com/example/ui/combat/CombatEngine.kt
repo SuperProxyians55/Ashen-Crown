@@ -232,7 +232,9 @@ object CombatEngine {
         dtRaw: Float,
         profile: UserProfile,
         boss: BossDefinition,
-        weather: WeatherType
+        weather: WeatherType,
+        externalStamina: Boolean = false,
+        externalCombo: Boolean = false
     ): CombatState {
         if (current.combatEnded) return current
         val dt = dtRaw.coerceIn(0.001f, 0.05f)
@@ -270,8 +272,8 @@ object CombatEngine {
             }
         )
 
-        // Combo decay
-        if (s.comboMultiplier > 1.0f) {
+        // Combo decay (delegated to ComboManager via StaminaViewModel when externalCombo = true)
+        if (!externalCombo && s.comboMultiplier > 1.0f) {
             val nextDecay = s.comboDecayTimer - dt
             s = if (nextDecay <= 0f) {
                 s.copy(comboMultiplier = 1.0f, comboDecayTimer = 0f)
@@ -284,16 +286,18 @@ object CombatEngine {
         if (s.iFrameTimer > 0f) s = s.copy(iFrameTimer = max(0f, s.iFrameTimer - dt))
         if (s.parryWindowTimer > 0f) s = s.copy(parryWindowTimer = max(0f, s.parryWindowTimer - dt))
 
-        // Stamina regeneration
-        val regenDelay = max(0f, s.staminaRegenDelay - dt)
-        var stamina = s.playerStamina
-        if (regenDelay <= 0f && s.actionState != PlayerActionState.LIGHT_ATTACK && s.actionState != PlayerActionState.HEAVY_ATTACK) {
-            val skillMult = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
-            val guardMult = if (s.actionState == PlayerActionState.GUARDING) 0.35f else 1.0f
-            val regenRate = 32f * weather.staminaRegenMult * skillMult * guardMult
-            stamina = min(s.playerMaxStamina, stamina + regenRate * dt)
+        // Stamina regeneration (delegated to StaminaViewModel when externalStamina = true)
+        if (!externalStamina) {
+            val regenDelay = max(0f, s.staminaRegenDelay - dt)
+            var stamina = s.playerStamina
+            if (regenDelay <= 0f && s.actionState != PlayerActionState.LIGHT_ATTACK && s.actionState != PlayerActionState.HEAVY_ATTACK) {
+                val skillMult = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
+                val guardMult = if (s.actionState == PlayerActionState.GUARDING) 0.35f else 1.0f
+                val regenRate = 32f * weather.staminaRegenMult * skillMult * guardMult
+                stamina = min(s.playerMaxStamina, stamina + regenRate * dt)
+            }
+            s = s.copy(staminaRegenDelay = regenDelay, playerStamina = stamina)
         }
-        s = s.copy(staminaRegenDelay = regenDelay, playerStamina = stamina)
 
         // Player movement & action state progression
         var pX = s.playerX
@@ -339,8 +343,13 @@ object CombatEngine {
                             s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false)
                         }
 
-                        val comboStep = if ("cinder_frenzy" in profile.unlockedSkills) 0.35f else 0.25f
-                        val nextCombo = min(5.0f, s.comboMultiplier + comboStep)
+                        val nextCombo = if (externalCombo) {
+                            s.comboMultiplier
+                        } else {
+                            val comboStep = if ("cinder_frenzy" in profile.unlockedSkills) 0.35f else 0.25f
+                            min(5.0f, s.comboMultiplier + comboStep)
+                        }
+                        val nextDecay = if (externalCombo) s.comboDecayTimer else 4.2f
                         val nextPeak = max(s.peakComboReached, nextCombo.toInt())
 
                         s = s.copy(
@@ -350,7 +359,7 @@ object CombatEngine {
                             bossTimer = nextBossTimer,
                             staggersLanded = staggers,
                             comboMultiplier = nextCombo,
-                            comboDecayTimer = 4.2f,
+                            comboDecayTimer = nextDecay,
                             peakComboReached = nextPeak,
                             attackDidConnect = true,
                             screenShake = if (isHeavy) 12f else 5f

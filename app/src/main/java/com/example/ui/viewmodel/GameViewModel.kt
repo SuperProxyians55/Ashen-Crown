@@ -17,6 +17,7 @@ import com.example.data.model.SkillNode
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
 import com.example.data.model.WeatherType
+import com.example.data.quest.QuestGenerator
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -225,13 +226,70 @@ class GameViewModel(
         }
     }
 
-    fun generateNewQuest() {
+    fun toggleSkill(profile: UserProfile, node: SkillNode) {
         viewModelScope.launch {
             _isMutating.value = true
-            val seed = System.currentTimeMillis() / 37L
-            progressionRepository.createProceduralQuest(seed)
-                .onSuccess { _toastEvents.tryEmit("New dark-realm contract posted.") }
+            progressionRepository.toggleSkillNode(profile, node)
+                .onSuccess { plan ->
+                    val message = if (plan.unlockedNow) {
+                        "Mastered ${node.name}!"
+                    } else if (plan.affectedSkillCount > 1) {
+                        "Untoggled ${node.name} and ${plan.affectedSkillCount - 1} dependent skill(s)."
+                    } else {
+                        "Untoggled ${node.name} — Attribute Points refunded."
+                    }
+                    _toastEvents.tryEmit(message)
+                }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Cannot toggle skill.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun respecSkillTree(profile: UserProfile) {
+        if (profile.unlockedSkills.isEmpty()) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.resetAllSkills(profile)
+                .onSuccess { plan ->
+                    _toastEvents.tryEmit("Reforged ${plan.affectedSkillCount} skill(s) — ${plan.updatedAttributePoints} AP available.")
+                }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Cannot reset skill tree.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun generateNewQuest(archetype: QuestGenerator.TaskArchetype? = null) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.generateAndStoreQuest(
+                archetype = archetype,
+                activeWeather = _worldWeather.value
+            )
+                .onSuccess { generated ->
+                    val kind = if (generated.objectiveEnum().isFetchTask()) "Fetch" else "Defeat"
+                    _toastEvents.tryEmit("New $kind Contract: ${generated.title}")
+                }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to generate contract.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun deliverFetchQuestItem(quest: ProceduralQuest, ownedItem: InventoryItem) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.deliverFetchQuestItem(quest, ownedItem)
+                .onSuccess { _toastEvents.tryEmit("Delivered ${ownedItem.itemName} toward contract.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Could not deliver item.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun abandonQuest(quest: ProceduralQuest) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.deleteQuest(quest.id)
+                .onSuccess { _toastEvents.tryEmit("Abandoned contract: ${quest.title}") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to abandon contract.") }
             _isMutating.value = false
         }
     }
@@ -281,6 +339,16 @@ class GameViewModel(
             progressionRepository.sellMarketItem(profile, existing, sellPrice, demand)
                 .onSuccess { _toastEvents.tryEmit("Sold ${item.name} for +$sellPrice Embers.") }
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Market sale failed.") }
+            _isMutating.value = false
+        }
+    }
+
+    fun discardInventoryItem(item: InventoryItem) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.deleteInventoryItem(item.itemKey)
+                .onSuccess { _toastEvents.tryEmit("Discarded ${item.itemName} from satchel.") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to discard item.") }
             _isMutating.value = false
         }
     }
