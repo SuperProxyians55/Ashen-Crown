@@ -86,6 +86,9 @@ fun CombatHudOverlay(
     onExitArena: () -> Unit,
     onHealClick: () -> Unit,
     modifier: Modifier = Modifier,
+    counterWindowRemaining: Float = 0f,
+    counterWindowDuration: Float = 2.2f,
+    parryWindowActive: Boolean = false,
     bottomControls: @Composable () -> Unit = {}
 ) {
     val staminaState by staminaViewModel.staminaState.collectAsStateWithLifecycle()
@@ -104,6 +107,9 @@ fun CombatHudOverlay(
         onExitArena = onExitArena,
         onHealClick = onHealClick,
         modifier = modifier,
+        counterWindowRemaining = counterWindowRemaining,
+        counterWindowDuration = counterWindowDuration,
+        parryWindowActive = parryWindowActive,
         bottomControls = bottomControls
     )
 }
@@ -121,6 +127,9 @@ fun CombatHudOverlayContent(
     onExitArena: () -> Unit,
     onHealClick: () -> Unit,
     modifier: Modifier = Modifier,
+    counterWindowRemaining: Float = 0f,
+    counterWindowDuration: Float = 2.2f,
+    parryWindowActive: Boolean = false,
     bottomControls: @Composable () -> Unit = {}
 ) {
     val comboPopScale = remember { Animatable(1f) }
@@ -279,6 +288,66 @@ fun CombatHudOverlayContent(
                 state = bossState,
                 showDefeatBanner = false
             )
+
+            AnimatedVisibility(
+                visible = counterWindowRemaining > 0f && !combatEnded,
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(150))
+            ) {
+                val counterProgress = (counterWindowRemaining / counterWindowDuration.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+                Surface(
+                    color = TarnishedGold.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .fillMaxWidth()
+                        .border(1.5.dp, TarnishedGold, RoundedCornerShape(12.dp))
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("hud_counter_window")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bolt,
+                                    contentDescription = "Critical Counter Window",
+                                    tint = TarnishedGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "RIPOSTE READY • CRITICAL COUNTER",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TarnishedGold
+                                )
+                            }
+                            Text(
+                                text = String.format(Locale.US, "%.1fs", counterWindowRemaining),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AshenBone
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { counterProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = TarnishedGold,
+                            trackColor = ObsidianBg.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
         }
 
         // Bottom HUD: Player Health, Real-Time Stamina Bar, Combo Banner, Vial Action, and Controls
@@ -316,7 +385,8 @@ fun CombatHudOverlayContent(
                         )
                         Text(
                             text = buildString {
-                                append("HIT x${comboState.hitCount} • ${String.format(Locale.US, "%.2fx", comboState.damageMultiplier)} DMG")
+                                val hits = maxOf(comboState.hitCount, comboState.consecutiveHits)
+                                append("HIT x$hits UNHARMED • ${String.format(Locale.US, "%.2fx", comboState.damageMultiplier)} DMG")
                                 comboState.activeChainName?.let { append(" • $it") }
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -369,6 +439,7 @@ fun CombatHudOverlayContent(
                             modifier = Modifier.testTag("hud_stamina_text")
                         )
                         val regenStatus = when {
+                            parryWindowActive -> "PARRY ACTIVE"
                             staminaState.isInvulnerable -> "I-FRAMES"
                             staminaState.isExhausted -> "RECOVERING"
                             staminaState.regenDelayRemaining > 0f -> String.format(Locale.US, "DELAY %.1fs", staminaState.regenDelayRemaining)
@@ -378,7 +449,7 @@ fun CombatHudOverlayContent(
                         Text(
                             text = regenStatus,
                             style = MaterialTheme.typography.labelSmall,
-                            color = staminaColor
+                            color = if (parryWindowActive) TarnishedGold else staminaColor
                         )
                     }
                     LinearProgressIndicator(

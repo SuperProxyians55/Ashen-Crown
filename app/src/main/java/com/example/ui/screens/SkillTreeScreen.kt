@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,17 +36,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -71,11 +76,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.data.model.GameCatalog
 import com.example.data.model.SkillBranch
 import com.example.data.model.SkillNode
@@ -137,6 +151,15 @@ fun SkillTreeScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedBranch by remember { mutableStateOf<SkillBranch?>(null) }
+    var selectedNodeId by remember {
+        mutableStateOf(
+            GameCatalog.skills.firstOrNull { node ->
+                node.id !in profile.unlockedSkills &&
+                    (node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills) &&
+                    profile.skillPoints >= node.costPoints
+            }?.id ?: GameCatalog.skills.first().id
+        )
+    }
 
     val visibleBranches = remember(selectedBranch) {
         selectedBranch?.let { listOf(it) } ?: SkillBranch.entries
@@ -207,6 +230,7 @@ fun SkillTreeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .testTag("skill_tree_list")
         ) {
             // Attribute Points & Live Bonuses Header
             item {
@@ -375,6 +399,20 @@ fun SkillTreeScreen(
                 }
             }
 
+            // Interactive Custom Canvas Skill Constellation Map
+            item(key = "skill_constellation_canvas") {
+                SkillConstellationCard(
+                    profile = profile,
+                    selectedBranch = selectedBranch,
+                    selectedNodeId = selectedNodeId,
+                    isMutating = isMutating,
+                    particleClock = particleClock,
+                    readyPulse = readyPulse,
+                    onSelectNode = { node -> selectedNodeId = node.id },
+                    onToggleSkill = onToggleSkill
+                )
+            }
+
             // Branch Cards with Toggleable Skill Nodes
             visibleBranches.forEach { branch ->
                 item(key = branch.name) {
@@ -472,9 +510,14 @@ fun SkillTreeScreen(
                                     prereqMet = prereqMet,
                                     hasEnoughPoints = hasEnoughPoints,
                                     canToggle = canToggle,
+                                    isSelected = selectedNodeId == node.id,
                                     particleClock = particleClock,
                                     readyPulse = readyPulse,
-                                    onToggle = { onToggleSkill(node) }
+                                    onSelect = { selectedNodeId = node.id },
+                                    onToggle = {
+                                        selectedNodeId = node.id
+                                        onToggleSkill(node)
+                                    }
                                 )
                             }
                         }
@@ -514,8 +557,10 @@ private fun SkillToggleRow(
     prereqMet: Boolean,
     hasEnoughPoints: Boolean,
     canToggle: Boolean,
+    isSelected: Boolean,
     particleClock: Float,
     readyPulse: Float,
+    onSelect: () -> Unit,
     onToggle: () -> Unit
 ) {
     val isReadyToUnlock = !isUnlocked && prereqMet && hasEnoughPoints
@@ -560,6 +605,7 @@ private fun SkillToggleRow(
     val targetBorderColor = when {
         isUnlocked -> StaminaEmerald
         isReadyToUnlock -> accent.copy(alpha = 0.55f + 0.45f * readyPulse)
+        isSelected -> TarnishedGold.copy(alpha = 0.7f)
         else -> CharcoalBorder
     }
     val borderColor by animateColorAsState(
@@ -603,11 +649,13 @@ private fun SkillToggleRow(
             }
             .clip(RoundedCornerShape(12.dp))
             .background(containerBg)
-            .border(1.2.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(if (isSelected) 1.6.dp else 1.2.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(
-                enabled = canToggle,
+                enabled = true,
                 role = Role.Switch,
-                onClick = onToggle
+                onClick = {
+                    if (canToggle) onToggle() else onSelect()
+                }
             )
     ) {
         // Ambient rising ember particles when enough attribute points are available to unlock
@@ -741,7 +789,9 @@ private fun SkillToggleRow(
                             text = hint,
                             style = MaterialTheme.typography.labelSmall,
                             color = statusColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("skill_node_state_${node.id}")
                         )
                     }
                 }
@@ -813,6 +863,440 @@ private fun AmbientParticleCanvas(
                 center = Offset(x, y)
             )
         }
+    }
+}
+
+private enum class NodeAcquisitionState(val label: String) {
+    UNLOCKED("UNLOCKED"),
+    AVAILABLE("AVAILABLE"),
+    LOCKED("LOCKED")
+}
+
+private fun acquisitionStateOf(node: SkillNode, profile: UserProfile): NodeAcquisitionState {
+    if (node.id in profile.unlockedSkills) return NodeAcquisitionState.UNLOCKED
+    val prereqMet = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
+    return if (prereqMet && profile.skillPoints >= node.costPoints) {
+        NodeAcquisitionState.AVAILABLE
+    } else {
+        NodeAcquisitionState.LOCKED
+    }
+}
+
+@Composable
+private fun SkillConstellationCard(
+    profile: UserProfile,
+    selectedBranch: SkillBranch?,
+    selectedNodeId: String,
+    isMutating: Boolean,
+    particleClock: Float,
+    readyPulse: Float,
+    onSelectNode: (SkillNode) -> Unit,
+    onToggleSkill: (SkillNode) -> Unit
+) {
+    val selectedNode = remember(selectedNodeId) {
+        GameCatalog.skills.firstOrNull { it.id == selectedNodeId } ?: GameCatalog.skills.first()
+    }
+    val selectedState = acquisitionStateOf(selectedNode, profile)
+    val selectedAccent = branchAccentColor(selectedNode.branch)
+    val prereqNode = selectedNode.prerequisiteId?.let { id -> GameCatalog.skills.firstOrNull { it.id == id } }
+    val prereqMet = prereqNode == null || prereqNode.id in profile.unlockedSkills
+    val canToggleSelected = !isMutating && (
+        selectedState == NodeAcquisitionState.UNLOCKED ||
+            selectedState == NodeAcquisitionState.AVAILABLE
+        )
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, CharcoalBorder, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CONSTELLATION MAP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TarnishedGold
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("skill_state_legend")
+                ) {
+                    LegendDot("Unlocked", StaminaEmerald)
+                    LegendDot("Available", TarnishedGold)
+                    LegendDot("Locked", MutedParchment.copy(alpha = 0.65f))
+                }
+            }
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(236.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF1E1A26), ObsidianBg)
+                        )
+                    )
+                    .border(1.dp, CharcoalBorder, RoundedCornerShape(14.dp))
+                    .testTag("skill_tree_canvas")
+            ) {
+                val widthPx = constraints.maxWidth.toFloat()
+                val heightPx = constraints.maxHeight.toFloat()
+                val density = LocalDensity.current
+                val tapTargetPx = with(density) { 48.dp.toPx() }
+
+                val rootCenter = Offset(widthPx * 0.50f, heightPx * 0.13f)
+                val branchXFractions = mapOf(
+                    SkillBranch.IRON to 0.20f,
+                    SkillBranch.CINDER to 0.50f,
+                    SkillBranch.MIST to 0.80f
+                )
+                val tierYFractions = mapOf(
+                    1 to 0.35f,
+                    2 to 0.56f,
+                    3 to 0.77f
+                )
+
+                val nodeOffsets = remember(widthPx, heightPx) {
+                    GameCatalog.skills.associateWith { node ->
+                        Offset(
+                            x = widthPx * (branchXFractions[node.branch] ?: 0.5f),
+                            y = heightPx * (tierYFractions[node.tier] ?: 0.5f)
+                        )
+                    }
+                }
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Subtle astronomical rings anchored at Ashen Crown Core
+                    listOf(0.28f, 0.52f, 0.76f).forEach { frac ->
+                        drawCircle(
+                            color = CharcoalBorder.copy(alpha = 0.35f),
+                            radius = size.width * frac * 0.55f,
+                            center = rootCenter,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+
+                    // Draw branch connection paths (Root -> Tier 1 -> Tier 2 -> Tier 3)
+                    GameCatalog.skills.forEach { node ->
+                        val start = if (node.prerequisiteId == null) {
+                            rootCenter
+                        } else {
+                            val parent = GameCatalog.skills.first { it.id == node.prerequisiteId }
+                            nodeOffsets[parent] ?: rootCenter
+                        }
+                        val end = nodeOffsets[node] ?: return@forEach
+                        val nodeAcq = acquisitionStateOf(node, profile)
+                        val branchColor = branchAccentColor(node.branch)
+                        val branchDimmed = selectedBranch != null && selectedBranch != node.branch
+                        val alphaScale = if (branchDimmed) 0.28f else 1f
+
+                        val path = Path().apply {
+                            moveTo(start.x, start.y)
+                            val midY = (start.y + end.y) * 0.5f
+                            cubicTo(start.x, midY, end.x, midY, end.x, end.y)
+                        }
+
+                        when (nodeAcq) {
+                            NodeAcquisitionState.UNLOCKED -> {
+                                drawPath(
+                                    path = path,
+                                    color = StaminaEmerald.copy(alpha = 0.28f * alphaScale),
+                                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawPath(
+                                    path = path,
+                                    color = StaminaEmerald.copy(alpha = 0.95f * alphaScale),
+                                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                            NodeAcquisitionState.AVAILABLE -> {
+                                drawPath(
+                                    path = path,
+                                    color = branchColor.copy(alpha = (0.45f + 0.45f * readyPulse) * alphaScale),
+                                    style = Stroke(
+                                        width = 2.4.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        pathEffect = PathEffect.dashPathEffect(
+                                            floatArrayOf(12f, 8f),
+                                            phase = -particleClock * 40f
+                                        )
+                                    )
+                                )
+                            }
+                            NodeAcquisitionState.LOCKED -> {
+                                val prereqDone = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
+                                val lineColor = if (prereqDone) {
+                                    branchColor.copy(alpha = 0.35f * alphaScale)
+                                } else {
+                                    CharcoalBorder.copy(alpha = 0.65f * alphaScale)
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = lineColor,
+                                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                    }
+
+                    // Draw Ashen Crown Root Emblem
+                    drawCircle(
+                        color = TarnishedGold.copy(alpha = 0.22f),
+                        radius = 18.dp.toPx(),
+                        center = rootCenter
+                    )
+                    drawCircle(
+                        color = TarnishedGold,
+                        radius = 10.dp.toPx(),
+                        center = rootCenter
+                    )
+                    drawCircle(
+                        color = ObsidianBg,
+                        radius = 4.dp.toPx(),
+                        center = rootCenter
+                    )
+
+                    // Draw Skill Nodes reflecting acquisition state
+                    nodeOffsets.forEach { (node, pos) ->
+                        val acq = acquisitionStateOf(node, profile)
+                        val branchColor = branchAccentColor(node.branch)
+                        val isSelected = node.id == selectedNodeId
+                        val dimmed = selectedBranch != null && selectedBranch != node.branch
+                        val alphaScale = if (dimmed) 0.35f else 1f
+                        val nodeRadius = 13.dp.toPx()
+
+                        if (isSelected) {
+                            drawCircle(
+                                color = AshenBone.copy(alpha = 0.85f),
+                                radius = nodeRadius + 6.dp.toPx(),
+                                center = pos,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+
+                        when (acq) {
+                            NodeAcquisitionState.UNLOCKED -> {
+                                drawCircle(
+                                    color = StaminaEmerald.copy(alpha = 0.24f * alphaScale),
+                                    radius = nodeRadius + 8.dp.toPx(),
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = StaminaEmerald.copy(alpha = alphaScale),
+                                    radius = nodeRadius,
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = AshenBone.copy(alpha = alphaScale),
+                                    radius = 4.5.dp.toPx(),
+                                    center = pos
+                                )
+                            }
+                            NodeAcquisitionState.AVAILABLE -> {
+                                drawCircle(
+                                    color = branchColor.copy(alpha = (0.20f + 0.22f * readyPulse) * alphaScale),
+                                    radius = nodeRadius + (6f + 4f * readyPulse).dp.toPx(),
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = IronSurface,
+                                    radius = nodeRadius,
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = branchColor.copy(alpha = alphaScale),
+                                    radius = nodeRadius,
+                                    center = pos,
+                                    style = Stroke(width = 2.6.dp.toPx())
+                                )
+                                drawCircle(
+                                    color = TarnishedGold.copy(alpha = alphaScale),
+                                    radius = 4.dp.toPx(),
+                                    center = pos
+                                )
+                            }
+                            NodeAcquisitionState.LOCKED -> {
+                                drawCircle(
+                                    color = ObsidianBg,
+                                    radius = nodeRadius,
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = CharcoalBorder.copy(alpha = 0.9f * alphaScale),
+                                    radius = nodeRadius,
+                                    center = pos,
+                                    style = Stroke(width = 1.8.dp.toPx())
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Accessible 48.dp touch targets aligned over each node on the Canvas
+                nodeOffsets.forEach { (node, pos) ->
+                    val acq = acquisitionStateOf(node, profile)
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (pos.x - tapTargetPx * 0.5f).roundToInt(),
+                                    y = (pos.y - tapTargetPx * 0.5f).roundToInt()
+                                )
+                            }
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .semantics {
+                                contentDescription = "Tier ${node.tier} ${node.name}, ${acq.label}"
+                            }
+                            .clickable { onSelectNode(node) }
+                            .testTag("canvas_node_${node.id}")
+                    )
+                }
+
+                // Branch Column Headers near the bottom of the Canvas
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp, start = 24.dp, end = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("IRON", style = MaterialTheme.typography.labelSmall, color = TarnishedGold)
+                    Text("CINDER", style = MaterialTheme.typography.labelSmall, color = BrightEmber)
+                    Text("MIST", style = MaterialTheme.typography.labelSmall, color = MistCyan)
+                }
+            }
+
+            // Selected Skill Node Inspector & Direct Unlock Action
+            Surface(
+                color = IronSurface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        when (selectedState) {
+                            NodeAcquisitionState.UNLOCKED -> StaminaEmerald
+                            NodeAcquisitionState.AVAILABLE -> selectedAccent
+                            NodeAcquisitionState.LOCKED -> CharcoalBorder
+                        },
+                        RoundedCornerShape(12.dp)
+                    )
+                    .testTag("skill_canvas_inspector")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "T${selectedNode.tier} • ${selectedNode.name}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = AshenBone,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                color = when (selectedState) {
+                                    NodeAcquisitionState.UNLOCKED -> StaminaEmerald.copy(alpha = 0.2f)
+                                    NodeAcquisitionState.AVAILABLE -> selectedAccent.copy(alpha = 0.2f)
+                                    NodeAcquisitionState.LOCKED -> CrimsonBlood.copy(alpha = 0.18f)
+                                },
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = selectedState.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (selectedState) {
+                                        NodeAcquisitionState.UNLOCKED -> StaminaEmerald
+                                        NodeAcquisitionState.AVAILABLE -> selectedAccent
+                                        NodeAcquisitionState.LOCKED -> CrimsonBlood
+                                    },
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = if (selectedState == NodeAcquisitionState.LOCKED && !prereqMet) {
+                                "${selectedNode.description} (Requires ${prereqNode?.name ?: "previous tier"})"
+                            } else {
+                                selectedNode.description
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedParchment
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Button(
+                        onClick = { onToggleSkill(selectedNode) },
+                        enabled = canToggleSelected,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when (selectedState) {
+                                NodeAcquisitionState.UNLOCKED -> CharcoalBorder
+                                NodeAcquisitionState.AVAILABLE -> selectedAccent
+                                NodeAcquisitionState.LOCKED -> SlateSurface
+                            },
+                            contentColor = if (selectedState == NodeAcquisitionState.AVAILABLE) ObsidianBg else AshenBone
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("canvas_unlock_button")
+                    ) {
+                        Text(
+                            text = when (selectedState) {
+                                NodeAcquisitionState.UNLOCKED -> "Refund"
+                                NodeAcquisitionState.AVAILABLE -> "Unlock (${selectedNode.costPoints} AP)"
+                                NodeAcquisitionState.LOCKED -> "Locked"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedParchment
+        )
     }
 }
 

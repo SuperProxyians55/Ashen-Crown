@@ -97,7 +97,7 @@ fun ArenaScreen(
     bossViewModel: BossViewModel,
     weatherState: WeatherState = WeatherState(condition = EnvironmentalCondition.fromWeatherType(weather)),
     soundManager: SoundManager? = null,
-    onCombatCompleted: (victory: Boolean, earnedEmbers: Long, peakCombo: Int, staggersLanded: Int) -> Unit,
+    onCombatCompleted: (victory: Boolean, earnedEmbers: Long, peakCombo: Int, staggersLanded: Int, parriesLanded: Int) -> Unit,
     onExitArena: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -109,8 +109,13 @@ fun ArenaScreen(
     var outcomeRecorded by remember(boss.id, weather, encounterAttempt) { mutableStateOf(false) }
 
     val dispatchLightAttack = {
-        if (!state.combatEnded && (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)) {
-            val allowed = staminaViewModel.performComboAttack(CombatActionType.LIGHT_ATTACK)
+        val canChainFromParry = state.actionState == PlayerActionState.PARRY_DEFLECT && state.counterWindowTimer > 0f
+        if (!state.combatEnded &&
+            (state.actionState == PlayerActionState.IDLE ||
+                state.actionState == PlayerActionState.GUARDING ||
+                canChainFromParry)
+        ) {
+            val allowed = staminaViewModel.consumeStamina(CombatActionType.LIGHT_ATTACK)
             val updatedStam = staminaViewModel.staminaState.value.currentStamina
             val updatedCombo = staminaViewModel.comboState.value
             if (allowed) soundManager?.playCue(AudioCue.LIGHT_ATTACK)
@@ -129,8 +134,13 @@ fun ArenaScreen(
     }
 
     val dispatchHeavyAttack = {
-        if (!state.combatEnded && (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)) {
-            val allowed = staminaViewModel.performComboAttack(CombatActionType.HEAVY_ATTACK)
+        val canChainFromParry = state.actionState == PlayerActionState.PARRY_DEFLECT && state.counterWindowTimer > 0f
+        if (!state.combatEnded &&
+            (state.actionState == PlayerActionState.IDLE ||
+                state.actionState == PlayerActionState.GUARDING ||
+                canChainFromParry)
+        ) {
+            val allowed = staminaViewModel.consumeStamina(CombatActionType.HEAVY_ATTACK)
             val updatedStam = staminaViewModel.staminaState.value.currentStamina
             val updatedCombo = staminaViewModel.comboState.value
             if (allowed) soundManager?.playCue(AudioCue.HEAVY_ATTACK)
@@ -143,6 +153,23 @@ fun ArenaScreen(
                     )
             } else {
                 CombatEngine.triggerHeavyAttack(state.copy(playerStamina = 0f), profile)
+                    .copy(playerStamina = updatedStam)
+            }
+        }
+    }
+
+    val dispatchParry = {
+        if (!state.combatEnded &&
+            (state.actionState == PlayerActionState.IDLE || state.actionState == PlayerActionState.GUARDING)
+        ) {
+            val allowed = staminaViewModel.consumeStamina(CombatActionType.PARRY)
+            val updatedStam = staminaViewModel.staminaState.value.currentStamina
+            if (allowed) soundManager?.playCue(AudioCue.GUARD_PARRY)
+            state = if (allowed) {
+                CombatEngine.triggerParry(state.copy(playerStamina = Float.MAX_VALUE), profile)
+                    .copy(playerStamina = updatedStam)
+            } else {
+                CombatEngine.triggerParry(state.copy(playerStamina = 0f), profile)
                     .copy(playerStamina = updatedStam)
             }
         }
@@ -221,6 +248,9 @@ fun ArenaScreen(
 
             val preStepStamina = state.playerStamina
             val preActionState = state.actionState
+            val prePlayerHp = state.playerHp
+            val preParries = state.parriesLanded
+            val preHitCount = state.successfulHitCounter
             val stepped = CombatEngine.stepCombat(
                 current = state,
                 dtRaw = dt,
@@ -235,17 +265,33 @@ fun ArenaScreen(
                 staminaViewModel.consumeStamina(CombatActionType.GUARD_BLOCK, customCost = guardDrain)
                 soundManager?.playCue(AudioCue.GUARD_PARRY)
             }
+            if (stepped.parriesLanded > preParries) {
+                staminaViewModel.refundParryStamina(18f)
+                soundManager?.playCue(AudioCue.GUARD_PARRY)
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            if (stepped.successfulHitCounter > preHitCount) {
+                stepped.lastSuccessfulAttackAction?.let { actionType ->
+                    staminaViewModel.recordSuccessfulHit(actionType, stepped.lastHitWasCounter)
+                }
+            }
+            if (stepped.playerHp < prePlayerHp) {
+                staminaViewModel.onDamageTaken()
+            }
             if (stepped.actionState == PlayerActionState.HIT_STUN && preActionState != PlayerActionState.HIT_STUN) {
-                staminaViewModel.breakCombo()
                 soundManager?.playCue(AudioCue.PLAYER_HIT)
             }
             val latestStamina = staminaViewModel.staminaState.value
             val latestCombo = staminaViewModel.comboState.value
+            val guardExhausted = latestStamina.isExhausted && stepped.actionState == PlayerActionState.GUARDING
             state = stepped.copy(
                 playerStamina = latestStamina.currentStamina,
                 playerMaxStamina = latestStamina.maxStamina,
+                isHoldingGuard = if (latestStamina.isExhausted) false else stepped.isHoldingGuard,
+                actionState = if (guardExhausted) PlayerActionState.IDLE else stepped.actionState,
                 comboMultiplier = latestCombo.damageMultiplier,
                 comboDecayTimer = latestCombo.decayRemaining,
+                consecutiveHits = latestCombo.consecutiveHits,
                 peakComboReached = maxOf(stepped.peakComboReached, latestCombo.peakMultiplier.toInt())
             )
             bossViewModel.syncFromCombatState(
@@ -272,7 +318,13 @@ fun ArenaScreen(
             } else {
                 25L
             }
-            onCombatCompleted(state.victory, earned, state.peakComboReached, state.staggersLanded)
+            onCombatCompleted(
+                state.victory,
+                earned,
+                state.peakComboReached,
+                state.staggersLanded,
+                state.parriesLanded
+            )
         }
     }
 
@@ -312,6 +364,9 @@ fun ArenaScreen(
                             }
                             KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_L -> {
                                 state = CombatEngine.setGuard(state, true); true
+                            }
+                            KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_Q -> {
+                                dispatchParry(); true
                             }
                             KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_H -> {
                                 state = CombatEngine.triggerHeal(state, profile); true
@@ -353,9 +408,12 @@ fun ArenaScreen(
             }
             drawRect(brush = Brush.verticalGradient(skyColors))
 
-            // Lightning flash
+            // Lightning & Parry impact flash
             if (state.lightningFlash > 0f) {
                 drawRect(color = Color.White.copy(alpha = state.lightningFlash * 0.35f))
+            }
+            if (state.parryImpactFlash > 0f) {
+                drawRect(color = TarnishedGold.copy(alpha = state.parryImpactFlash * 0.26f))
             }
 
             // Moon / Eclipse glow
@@ -476,7 +534,7 @@ fun ArenaScreen(
                 strokeWidth = 3f
             )
 
-            // Guard shield aura
+            // Guard shield / Parry Stance & Deflect Shockwave visuals
             if (state.actionState == PlayerActionState.GUARDING) {
                 val shieldColor = if (state.parryWindowTimer > 0f) TarnishedGold else StormIndigo
                 drawArc(
@@ -488,15 +546,69 @@ fun ArenaScreen(
                     size = Size(88f, 96f),
                     style = Stroke(width = 6f, cap = StrokeCap.Round)
                 )
+            } else if (state.actionState == PlayerActionState.PARRY_STANCE) {
+                val timingFrac = (state.parryWindowTimer / state.parryWindowDuration.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                val ringRadius = 46f + (1f - timingFrac) * 18f
+                drawCircle(
+                    color = if (state.parryWindowTimer > 0f) TarnishedGold.copy(alpha = 0.85f) else MistCyan.copy(alpha = 0.35f),
+                    radius = ringRadius,
+                    center = Offset(px + state.playerFacing * 10f, py - 68f),
+                    style = Stroke(width = if (state.parryWindowTimer > 0f) 5f else 2.5f)
+                )
+                drawArc(
+                    color = TarnishedGold.copy(alpha = 0.90f),
+                    startAngle = if (state.playerFacing > 0f) -85f else 95f,
+                    sweepAngle = 170f * timingFrac,
+                    useCenter = false,
+                    topLeft = Offset(px - 48f, py - 116f),
+                    size = Size(96f, 96f),
+                    style = Stroke(width = 7f, cap = StrokeCap.Round)
+                )
+            } else if (state.actionState == PlayerActionState.PARRY_DEFLECT) {
+                val deflectProgress = 1f - (state.actionTimer / state.actionDuration.coerceAtLeast(0.01f))
+                val shockRadius = 42f + deflectProgress * 95f
+                val shockAlpha = (1f - deflectProgress).coerceIn(0f, 1f)
+                val clashX = px + state.playerFacing * 28f
+                val clashY = py - 72f
+                drawCircle(
+                    color = TarnishedGold.copy(alpha = shockAlpha * 0.90f),
+                    radius = shockRadius,
+                    center = Offset(clashX, clashY),
+                    style = Stroke(width = 8f * shockAlpha + 2f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = shockAlpha * 0.75f),
+                    radius = shockRadius * 0.55f,
+                    center = Offset(clashX, clashY)
+                )
+                for (i in 0 until 8) {
+                    val sparkAngle = Math.toRadians((i * 45.0) + deflectProgress * 28.0)
+                    val innerR = shockRadius * 0.45f
+                    val outerR = shockRadius * 1.15f
+                    drawLine(
+                        color = BrightEmber.copy(alpha = shockAlpha),
+                        start = Offset(
+                            clashX + (cos(sparkAngle) * innerR).toFloat(),
+                            clashY + (sin(sparkAngle) * innerR).toFloat()
+                        ),
+                        end = Offset(
+                            clashX + (cos(sparkAngle) * outerR).toFloat(),
+                            clashY + (sin(sparkAngle) * outerR).toFloat()
+                        ),
+                        strokeWidth = 4f,
+                        cap = StrokeCap.Round
+                    )
+                }
             }
 
-            // Player weapon swing arc
+            // Player weapon swing arc & Counter-Ready aura
             val weaponLen = when (profile.weaponEnum()) {
                 WeaponType.GREATSWORD -> 92f
                 WeaponType.TWIN_DAGGERS -> 56f
                 WeaponType.HALBERD -> 108f
                 WeaponType.RUNIC_MACE -> 74f
             }
+            val isCounterReady = state.counterWindowTimer > 0f
             val isSwinging = state.actionState == PlayerActionState.LIGHT_ATTACK || state.actionState == PlayerActionState.HEAVY_ATTACK
             if (isSwinging) {
                 val progress = 1f - (state.actionTimer / state.actionDuration.coerceAtLeast(0.01f))
@@ -506,16 +618,20 @@ fun ArenaScreen(
                 val handY = py - 68f
                 val tipX = handX + (cos(rad) * weaponLen * state.playerFacing).toFloat()
                 val tipY = handY + (sin(rad) * weaponLen).toFloat()
-                val slashColor = if (state.actionState == PlayerActionState.HEAVY_ATTACK) BrightEmber else AshenBone
+                val slashColor = when {
+                    isCounterReady -> TarnishedGold
+                    state.actionState == PlayerActionState.HEAVY_ATTACK -> BrightEmber
+                    else -> AshenBone
+                }
                 drawLine(
                     color = slashColor,
                     start = Offset(handX, handY),
                     end = Offset(tipX, tipY),
-                    strokeWidth = if (state.actionState == PlayerActionState.HEAVY_ATTACK) 9f else 6f,
+                    strokeWidth = if (state.actionState == PlayerActionState.HEAVY_ATTACK || isCounterReady) 9f else 6f,
                     cap = StrokeCap.Round
                 )
                 drawArc(
-                    color = slashColor.copy(alpha = 0.35f),
+                    color = slashColor.copy(alpha = 0.38f),
                     startAngle = if (state.playerFacing > 0f) -65f else 115f,
                     sweepAngle = 130f,
                     useCenter = false,
@@ -523,12 +639,31 @@ fun ArenaScreen(
                     size = Size(weaponLen * 1.4f, 120f),
                     style = Stroke(width = 14f)
                 )
-            } else {
+            } else if (state.actionState == PlayerActionState.PARRY_STANCE) {
+                // Raised diagonal deflection blade
                 drawLine(
                     color = TarnishedGold,
+                    start = Offset(px + state.playerFacing * 12f, py - 52f),
+                    end = Offset(px + state.playerFacing * 44f, py - 112f),
+                    strokeWidth = 6f,
+                    cap = StrokeCap.Round
+                )
+            } else {
+                val weaponColor = if (isCounterReady) BrightEmber else TarnishedGold
+                val tipX = px + state.playerFacing * (14f + weaponLen * 0.55f)
+                val tipY = py - 95f
+                if (isCounterReady) {
+                    drawCircle(
+                        color = TarnishedGold.copy(alpha = 0.36f),
+                        radius = 22f,
+                        center = Offset(tipX, tipY)
+                    )
+                }
+                drawLine(
+                    color = weaponColor,
                     start = Offset(px + state.playerFacing * 14f, py - 62f),
-                    end = Offset(px + state.playerFacing * (14f + weaponLen * 0.55f), py - 95f),
-                    strokeWidth = 5f,
+                    end = Offset(tipX, tipY),
+                    strokeWidth = if (isCounterReady) 7f else 5f,
                     cap = StrokeCap.Round
                 )
             }
@@ -661,83 +796,112 @@ fun ArenaScreen(
             onHealClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 state = CombatEngine.triggerHeal(state, profile)
-            }
+            },
+            counterWindowRemaining = state.counterWindowTimer,
+            counterWindowDuration = state.counterWindowDuration,
+            parryWindowActive = state.parryWindowTimer > 0f
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Tactile Soulslike Touch Controls (Left: Move + Guard | Right: Dodge + Light + Heavy)
-            Row(
+            // Tactile Soulslike Touch Controls (2 compact rows: Guard/Parry/Dodge/Dash & Move/Light/Heavy)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HoldControlPad(
-                        label = "Left",
-                        onPressChanged = { pressed ->
-                            state = state.copy(moveInput = if (pressed) -1f else 0f)
-                        },
-                        testTag = "arena_move_left"
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move Left", tint = AshenBone, modifier = Modifier.size(28.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HoldControlPad(
+                            label = "Guard",
+                            activeColor = if (state.isHoldingGuard) StormIndigo else IronSurface,
+                            onPressChanged = { pressed ->
+                                state = CombatEngine.setGuard(state, pressed)
+                            },
+                            testTag = "arena_guard_button"
+                        ) {
+                            Icon(Icons.Filled.Shield, contentDescription = "Guard Stance", tint = StormIndigo, modifier = Modifier.size(24.dp))
+                        }
+                        ActionCombatButton(
+                            label = "PARRY",
+                            containerColor = if (state.parryWindowTimer > 0f) TarnishedGold.copy(alpha = 0.45f) else TarnishedGold.copy(alpha = 0.22f),
+                            borderColor = TarnishedGold,
+                            testTag = "arena_parry_button"
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dispatchParry()
+                        }
                     }
-                    HoldControlPad(
-                        label = "Right",
-                        onPressChanged = { pressed ->
-                            state = state.copy(moveInput = if (pressed) 1f else 0f)
-                        },
-                        testTag = "arena_move_right"
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move Right", tint = AshenBone, modifier = Modifier.size(28.dp))
-                    }
-                    HoldControlPad(
-                        label = "Parry",
-                        activeColor = if (state.isHoldingGuard) StormIndigo else IronSurface,
-                        onPressChanged = { pressed ->
-                            state = CombatEngine.setGuard(state, pressed)
-                        },
-                        testTag = "arena_guard_button"
-                    ) {
-                        Icon(Icons.Filled.Shield, contentDescription = "Guard and Parry", tint = TarnishedGold, modifier = Modifier.size(24.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionCombatButton(
+                            label = "DODGE",
+                            containerColor = MistCyan.copy(alpha = 0.25f),
+                            borderColor = MistCyan,
+                            testTag = "arena_dodge_button"
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dispatchDodge()
+                        }
+                        ActionCombatButton(
+                            label = "DASH",
+                            containerColor = StormIndigo.copy(alpha = 0.35f),
+                            borderColor = StormIndigo,
+                            testTag = "arena_dash_button"
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dispatchDash()
+                        }
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionCombatButton(
-                        label = "DODGE",
-                        containerColor = MistCyan.copy(alpha = 0.25f),
-                        borderColor = MistCyan,
-                        testTag = "arena_dodge_button"
-                    ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        dispatchDodge()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HoldControlPad(
+                            label = "Left",
+                            onPressChanged = { pressed ->
+                                state = state.copy(moveInput = if (pressed) -1f else 0f)
+                            },
+                            testTag = "arena_move_left"
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move Left", tint = AshenBone, modifier = Modifier.size(28.dp))
+                        }
+                        HoldControlPad(
+                            label = "Right",
+                            onPressChanged = { pressed ->
+                                state = state.copy(moveInput = if (pressed) 1f else 0f)
+                            },
+                            testTag = "arena_move_right"
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move Right", tint = AshenBone, modifier = Modifier.size(28.dp))
+                        }
                     }
-                    ActionCombatButton(
-                        label = "DASH",
-                        containerColor = StormIndigo.copy(alpha = 0.35f),
-                        borderColor = StormIndigo,
-                        testTag = "arena_dash_button"
-                    ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        dispatchDash()
-                    }
-                    ActionCombatButton(
-                        label = "LIGHT",
-                        containerColor = TarnishedGold.copy(alpha = 0.25f),
-                        borderColor = TarnishedGold,
-                        testTag = "arena_light_button"
-                    ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        dispatchLightAttack()
-                    }
-                    ActionCombatButton(
-                        label = "HEAVY",
-                        containerColor = BrightEmber.copy(alpha = 0.30f),
-                        borderColor = BrightEmber,
-                        testTag = "arena_heavy_button"
-                    ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        dispatchHeavyAttack()
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionCombatButton(
+                            label = if (state.counterWindowTimer > 0f) "COUNTER" else "LIGHT",
+                            containerColor = if (state.counterWindowTimer > 0f) TarnishedGold.copy(alpha = 0.42f) else TarnishedGold.copy(alpha = 0.25f),
+                            borderColor = TarnishedGold,
+                            testTag = "arena_light_button"
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dispatchLightAttack()
+                        }
+                        ActionCombatButton(
+                            label = if (state.counterWindowTimer > 0f) "RIPOSTE" else "HEAVY",
+                            containerColor = if (state.counterWindowTimer > 0f) BrightEmber.copy(alpha = 0.48f) else BrightEmber.copy(alpha = 0.30f),
+                            borderColor = BrightEmber,
+                            testTag = "arena_heavy_button"
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dispatchHeavyAttack()
+                        }
                     }
                 }
             }

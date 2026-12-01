@@ -292,7 +292,19 @@ fun CombatScreen(
                                         textType = CombatTextType.EVADED
                                     )).takeLast(6)
                                 }
-                                CombatActionType.GUARD_BLOCK, CombatActionType.PARRY -> {
+                                CombatActionType.GUARD_BLOCK -> {
+                                    soundManager?.playCue(AudioCue.GUARD_PARRY)
+                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                        id = nextDrillTextId++,
+                                        x = 460f,
+                                        y = 0.30f,
+                                        text = "BLOCKED!",
+                                        isCritical = false,
+                                        isPlayerHit = false,
+                                        textType = CombatTextType.BLOCKED
+                                    )).takeLast(6)
+                                }
+                                CombatActionType.PARRY -> {
                                     soundManager?.playCue(AudioCue.GUARD_PARRY)
                                     drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
                                         id = nextDrillTextId++,
@@ -664,6 +676,48 @@ private fun StaminaReadinessCard(
                     Text(
                         text = "Dash (-${staminaState.actionCost(CombatActionType.DASH).toInt()})",
                         color = if (staminaState.canPerform(CombatActionType.DASH)) BrightEmber else MutedParchment
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onPerformAction(CombatActionType.PARRY) },
+                    enabled = staminaState.canPerform(CombatActionType.PARRY),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_parry")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = if (staminaState.canPerform(CombatActionType.PARRY)) TarnishedGold else MutedParchment,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Parry (-${staminaState.actionCost(CombatActionType.PARRY).toInt()})",
+                        color = if (staminaState.canPerform(CombatActionType.PARRY)) TarnishedGold else MutedParchment
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onPerformAction(CombatActionType.GUARD_BLOCK) },
+                    enabled = !staminaState.isExhausted && staminaState.currentStamina > 0.5f,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("drill_guard_block")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = if (!staminaState.isExhausted && staminaState.currentStamina > 0.5f) StormIndigo else MutedParchment,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Block (-${staminaState.actionCost(CombatActionType.GUARD_BLOCK).toInt()})",
+                        color = if (!staminaState.isExhausted && staminaState.currentStamina > 0.5f) StormIndigo else MutedParchment
                     )
                 }
 

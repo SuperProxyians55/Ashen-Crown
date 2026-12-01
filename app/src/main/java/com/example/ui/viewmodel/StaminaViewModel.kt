@@ -191,6 +191,41 @@ class StaminaViewModel @JvmOverloads constructor(
         return executed
     }
 
+    fun recordSuccessfulHit(action: CombatActionType, isCounterAttack: Boolean = false) {
+        val updated = comboManager.recordSuccessfulHit(action, isCounterAttack)
+        val chainTag = updated.activeChainName?.let { " • $it" }.orEmpty()
+        val multStr = String.format(java.util.Locale.US, "%.2fx", updated.damageMultiplier)
+        _staminaState.update { state ->
+            state.copy(lastActionLabel = "Hit x${updated.consecutiveHits} • $multStr$chainTag")
+        }
+        if (updated.activeChainName != null) {
+            _staminaEvents.tryEmit("${updated.activeChainName}! $multStr combo")
+        }
+    }
+
+    fun onDamageTaken() {
+        if (comboManager.onDamageTaken()) {
+            _staminaState.update { state ->
+                state.copy(lastActionLabel = "Combo broken by damage!")
+            }
+            _staminaEvents.tryEmit("Took damage — combo multiplier reset!")
+        }
+    }
+
+    fun refundParryStamina(amount: Float = 18f) {
+        if (amount <= 0f) return
+        _staminaState.update { current ->
+            val nextStam = min(current.maxStamina, current.currentStamina + amount)
+            current.copy(
+                currentStamina = nextStam,
+                regenDelayRemaining = 0f,
+                isExhausted = false,
+                lastActionLabel = "Parry Deflect! (+${amount.toInt()} Stamina)"
+            )
+        }
+        _staminaEvents.tryEmit("Perfect Parry! Counter window open.")
+    }
+
     fun breakCombo() {
         comboManager.breakCombo()
     }

@@ -8,6 +8,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
 
+import com.example.ui.viewmodel.CombatActionType
+
 enum class PlayerActionState {
     IDLE,
     LIGHT_ATTACK,
@@ -15,6 +17,8 @@ enum class PlayerActionState {
     DODGE_ROLL,
     DASH,
     GUARDING,
+    PARRY_STANCE,
+    PARRY_DEFLECT,
     HEALING,
     HIT_STUN
 }
@@ -83,6 +87,16 @@ data class CombatState(
     val actionDuration: Float = 0f,
     val iFrameTimer: Float = 0f,
     val parryWindowTimer: Float = 0f,
+    val parryWindowDuration: Float = 0.22f,
+    val counterWindowTimer: Float = 0f,
+    val counterWindowDuration: Float = 2.2f,
+    val parryImpactFlash: Float = 0f,
+    val parriesLanded: Int = 0,
+    val countersLanded: Int = 0,
+    val consecutiveHits: Int = 0,
+    val successfulHitCounter: Int = 0,
+    val lastSuccessfulAttackAction: CombatActionType? = null,
+    val lastHitWasCounter: Boolean = false,
     val attackDidConnect: Boolean = false,
     val staminaRegenDelay: Float = 0f,
     val comboMultiplier: Float = 1.0f,
@@ -163,7 +177,11 @@ object CombatEngine {
 
     fun triggerLightAttack(state: CombatState, profile: UserProfile): CombatState {
         if (state.combatEnded) return state
-        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val canChainFromParry = state.actionState == PlayerActionState.PARRY_DEFLECT && state.counterWindowTimer > 0f
+        if (state.actionState != PlayerActionState.IDLE &&
+            state.actionState != PlayerActionState.GUARDING &&
+            !canChainFromParry
+        ) return state
         val cost = 15f * profile.weaponEnum().staminaCostFactor
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
@@ -181,7 +199,11 @@ object CombatEngine {
 
     fun triggerHeavyAttack(state: CombatState, profile: UserProfile): CombatState {
         if (state.combatEnded) return state
-        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val canChainFromParry = state.actionState == PlayerActionState.PARRY_DEFLECT && state.counterWindowTimer > 0f
+        if (state.actionState != PlayerActionState.IDLE &&
+            state.actionState != PlayerActionState.GUARDING &&
+            !canChainFromParry
+        ) return state
         val cost = 28f * profile.weaponEnum().staminaCostFactor
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
@@ -253,20 +275,42 @@ object CombatEngine {
         return addFloatingText(updated, state.playerX, 0.48f, "+${healAmt.toInt()} HP", true, isPlayerHit = false)
     }
 
+    fun triggerParry(state: CombatState, profile: UserProfile): CombatState {
+        if (state.combatEnded) return state
+        if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
+        val cost = CombatActionType.PARRY.baseStaminaCost
+        if (state.playerStamina < cost) {
+            return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
+        }
+        val activeWindow = if ("iron_riposte" in profile.unlockedSkills) 0.28f else 0.22f
+        return state.copy(
+            playerStamina = state.playerStamina - cost,
+            staminaRegenDelay = CombatActionType.PARRY.regenDelaySeconds,
+            actionState = PlayerActionState.PARRY_STANCE,
+            actionTimer = 0.38f,
+            actionDuration = 0.38f,
+            parryWindowTimer = activeWindow,
+            parryWindowDuration = activeWindow,
+            playerFacing = if (state.bossX >= state.playerX) 1f else -1f
+        )
+    }
+
     fun setGuard(state: CombatState, holding: Boolean): CombatState {
         if (state.combatEnded) return state
+        val effectiveHold = holding && state.playerStamina > 0.5f
         val wasHolding = state.isHoldingGuard
-        val parryTimer = if (holding && !wasHolding) 0.24f else state.parryWindowTimer
-        val nextAction = if (holding && state.actionState == PlayerActionState.IDLE) {
+        val parryTimer = if (effectiveHold && !wasHolding) 0.16f else state.parryWindowTimer
+        val nextAction = if (effectiveHold && state.actionState == PlayerActionState.IDLE) {
             PlayerActionState.GUARDING
-        } else if (!holding && state.actionState == PlayerActionState.GUARDING) {
+        } else if (!effectiveHold && state.actionState == PlayerActionState.GUARDING) {
             PlayerActionState.IDLE
         } else {
             state.actionState
         }
         return state.copy(
-            isHoldingGuard = holding,
+            isHoldingGuard = effectiveHold,
             parryWindowTimer = parryTimer,
+            parryWindowDuration = if (effectiveHold && !wasHolding) 0.16f else state.parryWindowDuration,
             actionState = nextAction
         )
     }
@@ -285,7 +329,8 @@ object CombatEngine {
         var s = current.copy(
             elapsedTime = current.elapsedTime + dt,
             screenShake = max(0f, current.screenShake - dt * 28f),
-            lightningFlash = max(0f, current.lightningFlash - dt * 2.5f)
+            lightningFlash = max(0f, current.lightningFlash - dt * 2.5f),
+            parryImpactFlash = max(0f, current.parryImpactFlash - dt * 3.2f)
         )
 
         // Random thunderstorm lightning flash
@@ -333,6 +378,7 @@ object CombatEngine {
         // Timers
         if (s.iFrameTimer > 0f) s = s.copy(iFrameTimer = max(0f, s.iFrameTimer - dt))
         if (s.parryWindowTimer > 0f) s = s.copy(parryWindowTimer = max(0f, s.parryWindowTimer - dt))
+        if (s.counterWindowTimer > 0f) s = s.copy(counterWindowTimer = max(0f, s.counterWindowTimer - dt))
 
         // Stamina regeneration (delegated to StaminaViewModel when externalStamina = true)
         if (!externalStamina) {
@@ -379,13 +425,18 @@ object CombatEngine {
                         val weatherHeavyBonus = if (isHeavy && weather == WeatherType.THUNDERSTORM) 1.18f else weather.damageMult
                         val dmg = (baseAtk * weaponFactor * s.comboMultiplier * staggerBonus * weatherHeavyBonus).coerceAtLeast(10f)
 
+                        val isCounterAttack = s.counterWindowTimer > 0f
+                        val counterMult = if (isCounterAttack) {
+                            if ("iron_riposte" in profile.unlockedSkills) 2.45f else 2.15f
+                        } else 1.0f
+
                         val isStaggerCrit = s.bossState == BossAIState.STAGGERED
                         val isComboCrit = s.comboMultiplier >= 1.75f
-                        val isCrit = isHeavy || isStaggerCrit || isComboCrit
+                        val isCrit = isCounterAttack || isHeavy || isStaggerCrit || isComboCrit
                         val critMultiplier = if (isCrit) 1.35f else 1.0f
-                        val finalDmg = (dmg * critMultiplier).coerceAtLeast(10f)
+                        val finalDmg = (dmg * counterMult * critMultiplier).coerceAtLeast(10f)
 
-                        val poiseDmg = profile.weaponEnum().poiseDamage * (if (isHeavy) 1.65f else 0.75f)
+                        val poiseDmg = profile.weaponEnum().poiseDamage * (if (isHeavy) 1.65f else 0.75f) * (if (isCounterAttack) 1.5f else 1.0f)
                         val newBossHp = max(0f, s.bossHp - finalDmg)
                         var newBossPoise = max(0f, s.bossPoise - poiseDmg)
                         var nextBossState = s.bossState
@@ -400,14 +451,17 @@ object CombatEngine {
                             s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false, type = CombatTextType.STATUS)
                         }
 
+                        val nextConsecutiveHits = s.consecutiveHits + 1
                         val nextCombo = if (externalCombo) {
                             s.comboMultiplier
                         } else {
                             val comboStep = if ("cinder_frenzy" in profile.unlockedSkills) 0.35f else 0.25f
-                            min(5.0f, s.comboMultiplier + comboStep)
+                            val counterBoost = if (isCounterAttack) 0.25f else 0f
+                            min(5.0f, 1.0f + nextConsecutiveHits * comboStep + counterBoost)
                         }
                         val nextDecay = if (externalCombo) s.comboDecayTimer else 4.2f
                         val nextPeak = max(s.peakComboReached, nextCombo.toInt())
+                        val atkAction = if (isHeavy) CombatActionType.HEAVY_ATTACK else CombatActionType.LIGHT_ATTACK
 
                         s = s.copy(
                             bossHp = newBossHp,
@@ -415,17 +469,28 @@ object CombatEngine {
                             bossState = nextBossState,
                             bossTimer = nextBossTimer,
                             staggersLanded = staggers,
+                            consecutiveHits = nextConsecutiveHits,
+                            successfulHitCounter = s.successfulHitCounter + 1,
+                            lastSuccessfulAttackAction = atkAction,
+                            lastHitWasCounter = isCounterAttack,
+                            counterWindowTimer = if (isCounterAttack) 0f else s.counterWindowTimer,
+                            countersLanded = if (isCounterAttack) s.countersLanded + 1 else s.countersLanded,
                             comboMultiplier = nextCombo,
                             comboDecayTimer = nextDecay,
                             peakComboReached = nextPeak,
                             attackDidConnect = true,
-                            screenShake = if (isCrit) 14f else 5f
+                            screenShake = if (isCounterAttack) 18f else if (isCrit) 14f else 5f
                         )
+                        val hitText = when {
+                            isCounterAttack -> "COUNTER CRIT! ${finalDmg.toInt()}"
+                            isCrit -> "CRIT! ${finalDmg.toInt()}"
+                            else -> "${finalDmg.toInt()}"
+                        }
                         s = addFloatingText(
                             state = s,
                             x = s.bossX + (Random.nextFloat() - 0.5f) * 35f,
                             yNorm = 0.38f,
-                            text = if (isCrit) "CRIT! ${finalDmg.toInt()}" else "${finalDmg.toInt()}",
+                            text = hitText,
                             isCritical = isCrit,
                             isPlayerHit = false,
                             type = if (isCrit) CombatTextType.CRITICAL_HIT else CombatTextType.DAMAGE
@@ -435,7 +500,7 @@ object CombatEngine {
                     }
                 }
             }
-            PlayerActionState.HEALING, PlayerActionState.HIT_STUN -> Unit
+            PlayerActionState.PARRY_STANCE, PlayerActionState.PARRY_DEFLECT, PlayerActionState.HEALING, PlayerActionState.HIT_STUN -> Unit
         }
         pX = pX.coerceIn(70f, s.arenaWidth - 70f)
         s = s.copy(playerX = pX, playerFacing = pFacing)
@@ -522,42 +587,84 @@ object CombatEngine {
                             val evLabel = if (s.actionState == PlayerActionState.DASH) "DASH EVADE!" else "DODGED!"
                             s = addFloatingText(s, s.playerX, 0.42f, evLabel, true, isPlayerHit = false)
                         } else if (s.parryWindowTimer > 0f) {
-                            // Perfect Parry!
-                            val poiseShock = if ("iron_riposte" in profile.unlockedSkills) 75f else 48f
+                            // Perfect Timed Parry -> Unique deflect animation + opens Critical Counter-Attack window!
+                            val poiseShock = if ("iron_riposte" in profile.unlockedSkills) 75f else 55f
                             val nextPoise = max(0f, s.bossPoise - poiseShock)
-                            s = addFloatingText(s, s.playerX, 0.40f, "PARRY!", true, isPlayerHit = false)
-                            s = s.copy(screenShake = 10f)
+                            val counterDur = if ("iron_riposte" in profile.unlockedSkills) 2.8f else 2.2f
+                            val nextStamina = if (externalStamina) s.playerStamina else min(s.playerMaxStamina, s.playerStamina + 18f)
+                            s = s.copy(
+                                actionState = PlayerActionState.PARRY_DEFLECT,
+                                actionTimer = 0.30f,
+                                actionDuration = 0.30f,
+                                iFrameTimer = max(s.iFrameTimer, 0.35f),
+                                parryWindowTimer = 0f,
+                                counterWindowTimer = counterDur,
+                                counterWindowDuration = counterDur,
+                                parryImpactFlash = 1.0f,
+                                parriesLanded = s.parriesLanded + 1,
+                                playerStamina = nextStamina,
+                                screenShake = 12f
+                            )
+                            s = addFloatingText(s, s.playerX, 0.40f, "PARRY!", false, isPlayerHit = false, type = CombatTextType.PARRY)
+                            s = addFloatingText(s, s.playerX, 0.32f, "COUNTER READY!", false, isPlayerHit = false, type = CombatTextType.STATUS)
                             if (nextPoise <= 0f) {
                                 bState = BossAIState.STAGGERED
-                                bTimer = 2.5f
+                                bTimer = 2.6f
                                 s = s.copy(bossPoise = s.bossMaxPoise, staggersLanded = s.staggersLanded + 1)
-                                s = addFloatingText(s, bX, 0.30f, "RIPOSTE READY!", true, isPlayerHit = false)
+                                s = addFloatingText(s, bX, 0.28f, "RIPOSTE READY!", false, isPlayerHit = false, type = CombatTextType.STATUS)
                             } else {
+                                bState = BossAIState.RECOVERY
+                                bTimer = 1.15f
                                 s = s.copy(bossPoise = nextPoise)
                             }
                         } else {
                             val rawDmg = boss.baseDamage * (if (s.bossPhaseTwo) 1.25f else 1.0f) * (if (bAtkIdx == 2) 1.3f else 1.0f)
-                            if (s.actionState == PlayerActionState.GUARDING) {
+                            val hadComboStreak = s.consecutiveHits > 0 || s.comboMultiplier > 1.0f
+                            if (s.actionState == PlayerActionState.GUARDING && s.playerStamina > 0.5f) {
                                 val blockRatio = if ("iron_bastion" in profile.unlockedSkills) 0.90f else 0.78f
                                 val chip = rawDmg * (1f - blockRatio)
                                 val stamCost = if ("iron_bastion" in profile.unlockedSkills) 14f else 22f
+                                val remainingStam = max(0f, s.playerStamina - stamCost)
+                                val guardBroken = remainingStam <= 0.5f
                                 s = s.copy(
                                     playerHp = max(0f, s.playerHp - chip),
-                                    playerStamina = max(0f, s.playerStamina - stamCost),
-                                    screenShake = 6f
+                                    playerStamina = remainingStam,
+                                    staminaRegenDelay = CombatActionType.GUARD_BLOCK.regenDelaySeconds + if (guardBroken) 0.45f else 0f,
+                                    isHoldingGuard = if (guardBroken) false else s.isHoldingGuard,
+                                    actionState = if (guardBroken) PlayerActionState.HIT_STUN else s.actionState,
+                                    actionTimer = if (guardBroken) 0.25f else s.actionTimer,
+                                    actionDuration = if (guardBroken) 0.25f else s.actionDuration,
+                                    consecutiveHits = if (chip > 0f) 0 else s.consecutiveHits,
+                                    comboMultiplier = if (chip > 0f) 1.0f else s.comboMultiplier,
+                                    comboDecayTimer = if (chip > 0f) 0f else s.comboDecayTimer,
+                                    screenShake = if (guardBroken) 12f else 6f
                                 )
-                                s = addFloatingText(s, s.playerX, 0.44f, "BLOCKED -${chip.toInt()}", false, isPlayerHit = true)
+                                s = addFloatingText(
+                                    state = s,
+                                    x = s.playerX,
+                                    yNorm = 0.44f,
+                                    text = if (guardBroken) "GUARD BROKEN!" else "BLOCKED -${chip.toInt()}",
+                                    isCritical = false,
+                                    isPlayerHit = true,
+                                    type = if (guardBroken) CombatTextType.PLAYER_HIT else CombatTextType.BLOCKED
+                                )
                             } else {
                                 s = s.copy(
                                     playerHp = max(0f, s.playerHp - rawDmg),
+                                    isHoldingGuard = false,
+                                    consecutiveHits = 0,
                                     comboMultiplier = 1.0f,
                                     comboDecayTimer = 0f,
+                                    counterWindowTimer = 0f,
                                     actionState = PlayerActionState.HIT_STUN,
                                     actionTimer = 0.25f,
                                     actionDuration = 0.25f,
                                     screenShake = 14f
                                 )
                                 s = addFloatingText(s, s.playerX, 0.42f, "-${rawDmg.toInt()}", false, isPlayerHit = true)
+                                if (hadComboStreak) {
+                                    s = addFloatingText(s, s.playerX, 0.34f, "COMBO BROKEN", false, isPlayerHit = true, type = CombatTextType.PLAYER_HIT)
+                                }
                             }
                         }
                     }

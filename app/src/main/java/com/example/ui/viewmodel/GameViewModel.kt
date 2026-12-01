@@ -289,6 +289,16 @@ class GameViewModel(
         }
     }
 
+    fun acceptQuest(quest: ProceduralQuest) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            progressionRepository.updateQuestStatus(quest.id, com.example.data.model.QuestStatus.ACTIVE)
+                .onSuccess { _toastEvents.tryEmit("Accepted contract: ${quest.title}") }
+                .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to accept contract.") }
+            _isMutating.value = false
+        }
+    }
+
     fun deliverFetchQuestItem(quest: ProceduralQuest, ownedItem: InventoryItem) {
         viewModelScope.launch {
             _isMutating.value = true
@@ -409,7 +419,8 @@ class GameViewModel(
         victory: Boolean,
         earnedEmbers: Long,
         peakCombo: Int,
-        staggersLanded: Int
+        staggersLanded: Int,
+        parriesLanded: Int = 0
     ) {
         val currentProfile = (profileState.value as? UiState.Success)?.data ?: return
         val quests = (questsState.value as? UiState.Success)?.data.orEmpty()
@@ -419,7 +430,14 @@ class GameViewModel(
             progressionRepository.recordCombatOutcome(currentProfile, bossId, victory, earnedEmbers, peakCombo)
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to save combat outcome.") }
             if (quests.isNotEmpty()) {
-                progressionRepository.advanceQuestsAfterCombat(quests, bossId, victory, peakCombo, staggersLanded)
+                progressionRepository.advanceQuestsAfterCombat(
+                    quests = quests,
+                    bossId = bossId,
+                    victory = victory,
+                    peakCombo = peakCombo,
+                    staggersLanded = staggersLanded,
+                    parriesLanded = parriesLanded
+                )
             }
             if (victory) {
                 val activeSummon = beacons.firstOrNull {

@@ -508,6 +508,7 @@ fun MainScaffold(
                                     inventory = inventory,
                                     isMutating = isMutating,
                                     onGenerateQuest = { archetype -> viewModel.generateNewQuest(archetype) },
+                                    onAcceptQuest = { q -> viewModel.acceptQuest(q) },
                                     onDeliverFetchItem = { quest, ownedItem ->
                                         viewModel.deliverFetchQuestItem(quest, ownedItem)
                                     },
@@ -554,8 +555,8 @@ fun MainScaffold(
                                     staminaViewModel = staminaViewModel,
                                     bossViewModel = bossViewModel,
                                     soundManager = soundManager,
-                                    onCombatCompleted = { victory, earned, peakCombo, staggers ->
-                                        viewModel.recordCombatResult(boss.id, victory, earned, peakCombo, staggers)
+                                    onCombatCompleted = { victory, earned, peakCombo, staggers, parries ->
+                                        viewModel.recordCombatResult(boss.id, victory, earned, peakCombo, staggers, parries)
                                     },
                                     onExitArena = {
                                         navController.popBackStack()

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +28,11 @@ import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsMartialArts
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,7 +78,8 @@ private enum class QuestFilter(val label: String) {
     ALL("All"),
     FETCH("Fetch"),
     DEFEAT("Defeat"),
-    READY("Claimable")
+    READY("Claimable"),
+    CLAIMED("Claimed")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -84,6 +90,7 @@ fun QuestsScreen(
     inventory: List<InventoryItem>,
     isMutating: Boolean,
     onGenerateQuest: (QuestGenerator.TaskArchetype?) -> Unit,
+    onAcceptQuest: (ProceduralQuest) -> Unit = {},
     onDeliverFetchItem: (ProceduralQuest, InventoryItem) -> Unit,
     onClaimQuest: (ProceduralQuest) -> Unit,
     onAbandonQuest: (ProceduralQuest) -> Unit,
@@ -97,16 +104,20 @@ fun QuestsScreen(
     val openQuests = remember(quests) {
         quests.filter { it.statusEnum() != QuestStatus.CLAIMED }
     }
-    val filteredQuests = remember(openQuests, selectedFilter) {
+    val claimedQuests = remember(quests) {
+        quests.filter { it.statusEnum() == QuestStatus.CLAIMED }
+    }
+    val readyCount = remember(openQuests) {
+        openQuests.count { it.statusEnum() == QuestStatus.COMPLETED }
+    }
+    val filteredQuests = remember(openQuests, claimedQuests, selectedFilter) {
         when (selectedFilter) {
             QuestFilter.ALL -> openQuests
             QuestFilter.FETCH -> openQuests.filter { it.objectiveEnum().isFetchTask() }
             QuestFilter.DEFEAT -> openQuests.filter { it.objectiveEnum().isDefeatTask() }
             QuestFilter.READY -> openQuests.filter { it.statusEnum() == QuestStatus.COMPLETED }
+            QuestFilter.CLAIMED -> claimedQuests
         }
-    }
-    val claimedCount = remember(quests) {
-        quests.count { it.statusEnum() == QuestStatus.CLAIMED }
     }
 
     Box(
@@ -121,9 +132,10 @@ fun QuestsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
+                .testTag("quests_list")
         ) {
             // Quest Generator Command Card
-            item {
+            item(key = "quest_board_header") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SlateSurface),
                     shape = RoundedCornerShape(16.dp),
@@ -147,9 +159,10 @@ fun QuestsScreen(
                                     color = TarnishedGold
                                 )
                                 Text(
-                                    text = "${openQuests.size} active • $claimedCount completed • ${profile.embers} Embers",
+                                    text = "${openQuests.size} open • $readyCount claimable • ${claimedQuests.size} claimed • ${profile.embers} Embers",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedParchment
+                                    color = MutedParchment,
+                                    modifier = Modifier.testTag("quests_summary_text")
                                 )
                             }
                         }
@@ -206,16 +219,25 @@ fun QuestsScreen(
             }
 
             // Filter Chips
-            item {
+            item(key = "quest_filter_row") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     QuestFilter.entries.forEach { filter ->
+                        val count = when (filter) {
+                            QuestFilter.ALL -> openQuests.size
+                            QuestFilter.FETCH -> openQuests.count { it.objectiveEnum().isFetchTask() }
+                            QuestFilter.DEFEAT -> openQuests.count { it.objectiveEnum().isDefeatTask() }
+                            QuestFilter.READY -> readyCount
+                            QuestFilter.CLAIMED -> claimedQuests.size
+                        }
                         FilterChip(
                             selected = selectedFilter == filter,
                             onClick = { selectedFilter = filter },
-                            label = { Text(filter.label) },
+                            label = {
+                                Text(if (count > 0) "${filter.label} ($count)" else filter.label)
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = TarnishedGold,
                                 selectedLabelColor = ObsidianBg,
@@ -231,13 +253,14 @@ fun QuestsScreen(
             }
 
             if (filteredQuests.isEmpty()) {
-                item {
+                item(key = "quests_empty_state") {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SlateSurface),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, CharcoalBorder, RoundedCornerShape(16.dp))
+                            .testTag("quests_empty_card")
                     ) {
                         Column(
                             modifier = Modifier
@@ -253,12 +276,20 @@ fun QuestsScreen(
                                 modifier = Modifier.size(36.dp)
                             )
                             Text(
-                                text = "No matching contracts posted",
+                                text = if (selectedFilter == QuestFilter.CLAIMED) {
+                                    "No claimed contracts yet"
+                                } else {
+                                    "No matching contracts posted"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = AshenBone
                             )
                             Text(
-                                text = "Use Random Task, Fetch, or Defeat above to generate a new Firestore-backed quest.",
+                                text = if (selectedFilter == QuestFilter.CLAIMED) {
+                                    "Complete active objectives and claim rewards to archive your deeds here."
+                                } else {
+                                    "Use Random Task, Fetch, or Defeat above to generate a new Firestore-backed quest."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MutedParchment
                             )
@@ -276,6 +307,7 @@ fun QuestsScreen(
                         quest = quest,
                         ownedItem = ownedItem,
                         isMutating = isMutating,
+                        onAccept = { onAcceptQuest(quest) },
                         onDeliverItem = {
                             if (ownedItem != null) {
                                 onDeliverFetchItem(quest, ownedItem)
@@ -292,11 +324,13 @@ fun QuestsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GeneratedQuestCard(
     quest: ProceduralQuest,
     ownedItem: InventoryItem?,
     isMutating: Boolean,
+    onAccept: () -> Unit,
     onDeliverItem: () -> Unit,
     onClaim: () -> Unit,
     onAbandon: () -> Unit,
@@ -304,28 +338,54 @@ private fun GeneratedQuestCard(
     onOpenMarket: () -> Unit
 ) {
     val isFetch = quest.objectiveEnum().isFetchTask()
-    val isReady = quest.statusEnum() == QuestStatus.COMPLETED
+    val status = quest.statusEnum()
+    val isReady = status == QuestStatus.COMPLETED
+    val isClaimed = status == QuestStatus.CLAIMED
+    val isAvailable = status == QuestStatus.AVAILABLE
+
     val accent = when {
+        isClaimed -> TarnishedGold
         isReady -> StaminaEmerald
         isFetch -> MistCyan
         else -> BrightEmber
     }
     val typeBadge = if (isFetch) "FETCH" else "DEFEAT"
+    val statusBadge = when (status) {
+        QuestStatus.AVAILABLE -> "OPEN"
+        QuestStatus.ACTIVE -> "ACTIVE"
+        QuestStatus.COMPLETED -> "READY"
+        QuestStatus.CLAIMED -> "CLAIMED"
+    }
     val targetLabel = if (isFetch) {
         val itemName = GameCatalog.marketItems.firstOrNull { it.key == quest.targetBossId }?.name ?: quest.targetBossId
         val ownedQty = ownedItem?.quantity ?: 0L
         "Target: $itemName (Satchel: $ownedQty)"
     } else {
         val bossName = GameCatalog.bosses.firstOrNull { it.id == quest.targetBossId }?.name ?: quest.targetBossId
-        "Warden: $bossName • ${quest.weatherEnum().displayName}"
+        "Warden: $bossName"
     }
+
+    val rawProgress = (quest.progressValue.toFloat() / quest.requiredValue.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (isClaimed) 1f else rawProgress,
+        animationSpec = tween(durationMillis = 360),
+        label = "quest_progress_${quest.id}"
+    )
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, if (isReady) StaminaEmerald else CharcoalBorder, RoundedCornerShape(14.dp))
+            .border(
+                width = 1.dp,
+                color = when {
+                    isReady -> StaminaEmerald
+                    isClaimed -> TarnishedGold.copy(alpha = 0.55f)
+                    else -> CharcoalBorder
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
             .testTag("quest_card_${quest.id}")
     ) {
         Column(
@@ -337,23 +397,64 @@ private fun GeneratedQuestCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = accent.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(6.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = typeBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Surface(
+                        color = accent.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = typeBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = IronSurface,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = statusBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isReady) StaminaEmerald else if (isClaimed) TarnishedGold else AshenBone,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = IronSurface,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = quest.weatherEnum().displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedParchment,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
-                Text(
-                    text = "+${quest.rewardEmbers} Embers",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TarnishedGold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Whatshot,
+                        contentDescription = null,
+                        tint = TarnishedGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "+${quest.rewardEmbers} Embers",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TarnishedGold,
+                        modifier = Modifier.testTag("quest_reward_${quest.id}")
+                    )
+                }
             }
 
             Text(quest.title, style = MaterialTheme.typography.titleMedium, color = AshenBone)
@@ -369,9 +470,14 @@ private fun GeneratedQuestCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Progress ${quest.progressValue}/${quest.requiredValue}",
+                    text = if (isClaimed) {
+                        "Completed ${quest.requiredValue}/${quest.requiredValue}"
+                    } else {
+                        "Progress ${quest.progressValue}/${quest.requiredValue}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isReady) StaminaEmerald else MutedParchment
+                    color = if (isReady) StaminaEmerald else if (isClaimed) TarnishedGold else MutedParchment,
+                    modifier = Modifier.testTag("quest_progress_text_${quest.id}")
                 )
                 Text(
                     text = quest.objectiveEnum().label,
@@ -381,13 +487,12 @@ private fun GeneratedQuestCard(
             }
 
             LinearProgressIndicator(
-                progress = {
-                    (quest.progressValue.toFloat() / quest.requiredValue.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                },
+                progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(7.dp)
-                    .clip(RoundedCornerShape(4.dp)),
+                    .clip(RoundedCornerShape(4.dp))
+                    .testTag("quest_progress_bar_${quest.id}"),
                 color = accent,
                 trackColor = IronSurface
             )
@@ -398,6 +503,51 @@ private fun GeneratedQuestCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when {
+                    isClaimed -> {
+                        Surface(
+                            color = TarnishedGold.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("claimed_badge_${quest.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Verified,
+                                    contentDescription = null,
+                                    tint = TarnishedGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Reward Claimed",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TarnishedGold
+                                )
+                            }
+                        }
+                    }
+                    isAvailable -> {
+                        Button(
+                            onClick = onAccept,
+                            enabled = !isMutating,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TarnishedGold,
+                                contentColor = ObsidianBg
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("accept_quest_${quest.id}")
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Accept Contract")
+                        }
+                    }
                     isReady -> {
                         Button(
                             onClick = onClaim,
@@ -471,7 +621,7 @@ private fun GeneratedQuestCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Abandon contract",
+                        contentDescription = if (isClaimed) "Clear contract" else "Abandon contract",
                         tint = CrimsonBlood
                     )
                 }

@@ -53,6 +53,7 @@ enum class ComboPattern(
 data class ComboState(
     val sequence: List<CombatActionType> = emptyList(),
     val hitCount: Int = 0,
+    val consecutiveHits: Int = 0,
     val damageMultiplier: Float = 1.0f,
     val patternBonusMultiplier: Float = 0f,
     val activeChainName: String? = null,
@@ -62,7 +63,8 @@ data class ComboState(
     val decayWindowSeconds: Float = ComboManager.DEFAULT_DECAY_WINDOW_SECONDS,
     val lastAttackAction: CombatActionType? = null,
     val lastStaminaCost: Float = 0f,
-    val isFrenzyActive: Boolean = false
+    val isFrenzyActive: Boolean = false,
+    val wasBrokenByDamage: Boolean = false
 ) {
     val isComboActive: Boolean
         get() = hitCount > 0 && sequence.isNotEmpty()
@@ -140,6 +142,7 @@ class ComboManager(
         val current = _comboState.value
         val nextSequence = (current.sequence + action).takeLast(maxTrackedSequence)
         val nextHitCount = current.hitCount + 1
+        val nextConsecutive = current.consecutiveHits + 1
         val evaluation = computeDamageMultiplier(nextSequence, current.isFrenzyActive)
         val nextPeakHits = max(current.peakHitCount, nextHitCount)
         val nextPeakMult = max(current.peakMultiplier, evaluation.damageMultiplier)
@@ -147,6 +150,7 @@ class ComboManager(
         _comboState.value = current.copy(
             sequence = nextSequence,
             hitCount = nextHitCount,
+            consecutiveHits = nextConsecutive,
             damageMultiplier = evaluation.damageMultiplier,
             patternBonusMultiplier = evaluation.patternBonus,
             activeChainName = evaluation.matchedPattern?.displayName,
@@ -155,9 +159,49 @@ class ComboManager(
             decayRemaining = decayWindowSeconds,
             decayWindowSeconds = decayWindowSeconds,
             lastAttackAction = action,
-            lastStaminaCost = spent
+            lastStaminaCost = spent,
+            wasBrokenByDamage = false
         )
         return true
+    }
+
+    /**
+     * Records a successful landed hit in combat without re-deducting stamina.
+     * Increases the consecutive unharmed hit streak and updates the damage multiplier.
+     */
+    fun recordSuccessfulHit(
+        action: CombatActionType,
+        isCounterAttack: Boolean = false,
+        staminaSpent: Float = 0f
+    ): ComboState {
+        if (!isComboAttack(action)) return _comboState.value
+        val current = _comboState.value
+        val nextSequence = (current.sequence + action).takeLast(maxTrackedSequence)
+        val nextHitCount = current.hitCount + 1
+        val nextConsecutive = current.consecutiveHits + 1
+        val baseEval = computeDamageMultiplier(nextSequence, current.isFrenzyActive)
+        val counterBonus = if (isCounterAttack) COUNTER_STREAK_BONUS else 0f
+        val effectiveMult = ((min(MAX_MULTIPLIER, baseEval.damageMultiplier + counterBonus)) * 100f).roundToInt() / 100f
+        val nextPeakHits = max(current.peakHitCount, nextHitCount)
+        val nextPeakMult = max(current.peakMultiplier, effectiveMult)
+
+        val updated = current.copy(
+            sequence = nextSequence,
+            hitCount = nextHitCount,
+            consecutiveHits = nextConsecutive,
+            damageMultiplier = effectiveMult,
+            patternBonusMultiplier = baseEval.patternBonus,
+            activeChainName = if (isCounterAttack) "Riposte Counter" else baseEval.matchedPattern?.displayName,
+            peakHitCount = nextPeakHits,
+            peakMultiplier = nextPeakMult,
+            decayRemaining = decayWindowSeconds,
+            decayWindowSeconds = decayWindowSeconds,
+            lastAttackAction = action,
+            lastStaminaCost = if (staminaSpent > 0f) staminaSpent else current.lastStaminaCost,
+            wasBrokenByDamage = false
+        )
+        _comboState.value = updated
+        return updated
     }
 
     fun tick(deltaSeconds: Float) {
@@ -172,6 +216,7 @@ class ComboManager(
             _comboState.value = current.copy(
                 sequence = emptyList(),
                 hitCount = 0,
+                consecutiveHits = 0,
                 damageMultiplier = 1.0f,
                 patternBonusMultiplier = 0f,
                 activeChainName = null,
@@ -183,12 +228,34 @@ class ComboManager(
         }
     }
 
-    fun breakCombo() {
+    /**
+     * Breaks the active combo streak when the player takes damage, resetting consecutive hits
+     * and multiplier back to 1.0x while preserving encounter peak stats.
+     */
+    fun onDamageTaken(): Boolean {
         val current = _comboState.value
-        if (!current.isComboActive && current.decayRemaining <= 0f) return
+        val hadActiveStreak = current.isComboActive || current.consecutiveHits > 0
         _comboState.value = current.copy(
             sequence = emptyList(),
             hitCount = 0,
+            consecutiveHits = 0,
+            damageMultiplier = 1.0f,
+            patternBonusMultiplier = 0f,
+            activeChainName = null,
+            decayRemaining = 0f,
+            lastAttackAction = null,
+            wasBrokenByDamage = hadActiveStreak
+        )
+        return hadActiveStreak
+    }
+
+    fun breakCombo() {
+        val current = _comboState.value
+        if (!current.isComboActive && current.decayRemaining <= 0f && current.consecutiveHits == 0) return
+        _comboState.value = current.copy(
+            sequence = emptyList(),
+            hitCount = 0,
+            consecutiveHits = 0,
             damageMultiplier = 1.0f,
             patternBonusMultiplier = 0f,
             activeChainName = null,
@@ -255,6 +322,7 @@ class ComboManager(
         const val DEFAULT_DECAY_WINDOW_SECONDS = 4.2f
         const val DEFAULT_MAX_SEQUENCE = 8
         const val MAX_MULTIPLIER = 5.0f
+        const val COUNTER_STREAK_BONUS = 0.25f
 
         fun isComboAttack(action: CombatActionType): Boolean {
             return action == CombatActionType.LIGHT_ATTACK || action == CombatActionType.HEAVY_ATTACK

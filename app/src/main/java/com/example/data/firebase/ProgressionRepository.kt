@@ -591,6 +591,13 @@ class ProgressionRepository(
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(ProceduralQuest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<ProceduralQuest>(
+                                { questSortPriority(it.statusEnum()) },
+                                { -(it.createdAt?.toDate()?.time ?: Long.MAX_VALUE) },
+                                { it.id }
+                            )
+                        )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -715,31 +722,34 @@ class ProgressionRepository(
             val deliveredCount = minOf(ownedItem.quantity, remainingNeeded)
             val nextInventoryQty = (ownedItem.quantity - deliveredCount).coerceAtLeast(0L)
             val itemRef = db.collection("users").document(uid).collection("inventory").document(ownedItem.itemKey)
-            docPath = itemRef.path
-            if (nextInventoryQty == 0L) {
-                itemRef.delete().await()
-            } else {
-                itemRef.update(
-                    mapOf(
-                        "quantity" to nextInventoryQty,
-                        "avgPurchasePrice" to ownedItem.avgPurchasePrice.coerceIn(1L, 100000L),
-                        "marketDemandIndex" to ownedItem.marketDemandIndex.coerceIn(50L, 200L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-
             val nextProgress = (quest.progressValue + deliveredCount).coerceAtMost(quest.requiredValue)
             val nextStatus = if (nextProgress >= quest.requiredValue) QuestStatus.COMPLETED.name else QuestStatus.ACTIVE.name
             val questRef = db.collection("users").document(uid).collection("quests").document(quest.id)
             docPath = questRef.path
-            questRef.update(
-                mapOf(
-                    "progressValue" to nextProgress,
-                    "status" to nextStatus,
-                    "updatedAt" to FieldValue.serverTimestamp()
+
+            db.runBatch { batch ->
+                if (nextInventoryQty == 0L) {
+                    batch.delete(itemRef)
+                } else {
+                    batch.update(
+                        itemRef,
+                        mapOf(
+                            "quantity" to nextInventoryQty,
+                            "avgPurchasePrice" to ownedItem.avgPurchasePrice.coerceIn(1L, 100000L),
+                            "marketDemandIndex" to ownedItem.marketDemandIndex.coerceIn(50L, 200L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.update(
+                    questRef,
+                    mapOf(
+                        "progressValue" to nextProgress,
+                        "status" to nextStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -782,35 +792,58 @@ class ProgressionRepository(
         bossId: String,
         victory: Boolean,
         peakCombo: Int,
-        staggersLanded: Int
+        staggersLanded: Int,
+        parriesLanded: Int = 0
     ): Result<Unit> {
         var docPath = "users/unauthenticated/quests"
         return try {
             val uid = requireUserId()
+            val pendingUpdates = mutableListOf<Triple<String, Long, String>>()
             for (quest in quests) {
                 if (quest.statusEnum() != QuestStatus.ACTIVE) continue
                 if (quest.objectiveEnum().isFetchTask()) continue
                 if (quest.targetBossId != bossId) continue
 
-                val delta = when (quest.objectiveEnum()) {
-                    QuestObjectiveType.SLAY_BOSS -> if (victory) 1L else 0L
-                    QuestObjectiveType.COMBO_MASTERY -> if (peakCombo >= 3) 3L else peakCombo.toLong()
-                    QuestObjectiveType.IRON_PARRY -> staggersLanded.toLong()
-                    QuestObjectiveType.FETCH_ITEM -> 0L
+                val nextProgress = when (quest.objectiveEnum()) {
+                    QuestObjectiveType.SLAY_BOSS -> {
+                        if (victory) (quest.progressValue + 1L).coerceAtMost(quest.requiredValue) else quest.progressValue
+                    }
+                    QuestObjectiveType.COMBO_MASTERY -> {
+                        if (peakCombo >= quest.requiredValue.toInt()) {
+                            quest.requiredValue
+                        } else if (peakCombo >= 2) {
+                            maxOf(quest.progressValue, peakCombo.toLong()).coerceAtMost(quest.requiredValue)
+                        } else {
+                            quest.progressValue
+                        }
+                    }
+                    QuestObjectiveType.IRON_PARRY -> {
+                        val combined = (staggersLanded + parriesLanded).coerceAtLeast(0).toLong()
+                        (quest.progressValue + combined).coerceAtMost(quest.requiredValue)
+                    }
+                    QuestObjectiveType.FETCH_ITEM -> quest.progressValue
                 }
-                if (delta <= 0L) continue
+                if (nextProgress <= quest.progressValue) continue
 
-                val nextProgress = (quest.progressValue + delta).coerceAtMost(quest.requiredValue)
                 val nextStatus = if (nextProgress >= quest.requiredValue) QuestStatus.COMPLETED.name else QuestStatus.ACTIVE.name
-                val docRef = db.collection("users").document(uid).collection("quests").document(quest.id)
-                docPath = docRef.path
-                docRef.update(
-                    mapOf(
-                        "progressValue" to nextProgress,
-                        "status" to nextStatus,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                pendingUpdates.add(Triple(quest.id, nextProgress, nextStatus))
+            }
+
+            if (pendingUpdates.isNotEmpty()) {
+                val questsCollection = db.collection("users").document(uid).collection("quests")
+                docPath = questsCollection.path
+                db.runBatch { batch ->
+                    pendingUpdates.forEach { (questId, nextProgress, nextStatus) ->
+                        batch.update(
+                            questsCollection.document(questId),
+                            mapOf(
+                                "progressValue" to nextProgress,
+                                "status" to nextStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -827,22 +860,25 @@ class ProgressionRepository(
             val uid = requireUserId()
             require(quest.statusEnum() == QuestStatus.COMPLETED) { "Quest not ready to claim." }
             val questRef = db.collection("users").document(uid).collection("quests").document(quest.id)
-            docPath = questRef.path
-            questRef.update(
-                mapOf(
-                    "status" to QuestStatus.CLAIMED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
             val userRef = db.collection("users").document(uid)
-            docPath = userRef.path
-            userRef.update(
-                mapOf(
-                    "embers" to (profile.embers + quest.rewardEmbers).coerceIn(0L, 100000000L),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            docPath = questRef.path
+
+            db.runBatch { batch ->
+                batch.update(
+                    questRef,
+                    mapOf(
+                        "status" to QuestStatus.CLAIMED.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "embers" to (profile.embers + quest.rewardEmbers).coerceIn(0L, 100000000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -867,5 +903,12 @@ class ProgressionRepository(
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
+    }
+
+    private fun questSortPriority(status: QuestStatus): Int = when (status) {
+        QuestStatus.COMPLETED -> 0
+        QuestStatus.ACTIVE -> 1
+        QuestStatus.AVAILABLE -> 2
+        QuestStatus.CLAIMED -> 3
     }
 }
