@@ -24,7 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SportsMartialArts
@@ -321,7 +321,6 @@ fun CombatScreen(
                                             textType = CombatTextType.PARRY
                                         )).takeLast(6)
                                     }
-                                    else -> Unit
                                 }
                             }
                         }
@@ -685,7 +684,7 @@ private fun StaminaReadinessCard(
                         .testTag("drill_dodge")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.DirectionsRun,
+                        imageVector = Icons.AutoMirrored.Filled.DirectionsRun,
                         contentDescription = null,
                         tint = if (staminaState.canPerform(CombatActionType.DODGE_ROLL)) MistCyan else MutedParchment,
                         modifier = Modifier.size(16.dp)

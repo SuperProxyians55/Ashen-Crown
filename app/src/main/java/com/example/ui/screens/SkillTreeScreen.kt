@@ -989,7 +989,7 @@ private fun AmbientParticleCanvas(
         particles.forEachIndexed { idx, seed ->
             val t = (particleClock * seed.speedFactor + seed.phaseOffset) % 1f
             val y = h * (1.05f - t * 1.15f)
-            val sway = sin((t * 2f * PI + seed.phaseOffset * 6f).toDouble()).toFloat() *
+            val sway = sin(t * 2f * PI + seed.phaseOffset * 6f).toFloat() *
                 seed.swayAmplitudeDp.dp.toPx()
             val x = (w * seed.xFraction + sway).coerceIn(4f, w - 4f)
 

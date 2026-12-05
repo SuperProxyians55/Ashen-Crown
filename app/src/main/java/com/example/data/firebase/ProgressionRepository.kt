@@ -222,7 +222,7 @@ class ProgressionRepository(
         if (node.id in profile.unlockedSkills) {
             return Result.failure(IllegalArgumentException("Skill already unlocked."))
         }
-        return toggleSkillNode(profile, node).map { Unit }
+        return toggleSkillNode(profile, node).map { }
     }
 
     suspend fun toggleSkillNode(
@@ -642,7 +642,7 @@ class ProgressionRepository(
     suspend fun createProceduralQuest(seedHint: Long): Result<Unit> {
         val seededGenerator = QuestGenerator(Random(seedHint))
         val spec = seededGenerator.generateRandomTask()
-        return storeGeneratedQuest(spec).map { Unit }
+        return storeGeneratedQuest(spec).map { }
     }
 
     suspend fun generateAndStoreQuest(

@@ -163,7 +163,7 @@ fun WeatherFilterOverlay(
                 val seed = WEATHER_SEEDS[i]
                 val t = (phaseClock * 0.65f * seed.speed + seed.phase) % 1f
                 val y = h * (1.02f - t * 1.05f)
-                val x = (seed.xFrac * w + sin((t * 2f * PI + i).toDouble()).toFloat() * 14.dp.toPx())
+                val x = (seed.xFrac * w + sin(t * 2f * PI + i).toFloat() * 14.dp.toPx())
                     .coerceIn(0f, w)
                 drawCircle(
                     color = BrightEmber.copy(alpha = seed.alpha * 0.75f * particleOpacityScale),

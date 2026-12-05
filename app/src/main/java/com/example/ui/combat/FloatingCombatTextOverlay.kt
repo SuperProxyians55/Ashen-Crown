@@ -203,7 +203,7 @@ private fun CriticalDamageBadge(text: String) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val rayCount = 8
             for (i in 0 until rayCount) {
-                val angle = Math.toRadians((i * (360.0 / rayCount)).toDouble())
+                val angle = Math.toRadians(i * (360.0 / rayCount))
                 val rayLen = size.width * 0.44f
                 val end = Offset(
                     x = (center.x + cos(angle) * rayLen).toFloat(),

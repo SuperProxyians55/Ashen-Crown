@@ -58,6 +58,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.AshenBone
@@ -95,6 +96,8 @@ private suspend fun fetchSilentGoogleIdToken(
         } else {
             null
         }
+    } catch (_: NoCredentialException) {
+        null
     } catch (_: Exception) {
         null
     }
@@ -264,6 +267,9 @@ fun AuthScreen(
                             } catch (e: GetCredentialCancellationException) {
                                 Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                                 authViewModel.onSignInCancelled()
+                            } catch (e: NoCredentialException) {
+                                Log.w("Auth", "No Google credentials available on device: ${e.message}", e)
+                                authViewModel.onSignInError("No Google account found on this device. Please sign in to a Google account and try again.")
                             } catch (e: Exception) {
                                 Log.e("Auth", "Google Sign-In failed", e)
                                 authViewModel.onSignInError(e.localizedMessage ?: "Sign in failed")
