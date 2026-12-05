@@ -165,4 +165,45 @@ class SkillTreeScreenTest {
         composeRule.onNodeWithTag("canvas_node_iron_bastion")
             .assertContentDescriptionContains("LOCKED", substring = true)
     }
+
+    @Test
+    fun `skill tree viewmodel updates passive bonuses card and progression summary dynamically`() {
+        val viewModel = com.example.ui.viewmodel.SkillTreeViewModel(
+            initialProfile = UserProfile(
+                userId = "vm_screen_uid",
+                knightName = "Cinder Knight",
+                level = 3L,
+                skillPoints = 2L,
+                unlockedSkills = emptyList()
+            )
+        )
+
+        composeRule.setContent {
+            AshenCrownTheme {
+                SkillTreeScreen(skillTreeViewModel = viewModel)
+            }
+        }
+
+        composeRule.onNodeWithTag("skill_progression_summary")
+            .assertIsDisplayed()
+            .assertTextContains("Lvl 3", substring = true)
+            .assertTextContains("0/9 Disciplines", substring = true)
+
+        composeRule.onNodeWithTag("skill_tree_list").performScrollToKey("skill_passive_bonuses")
+        composeRule.onNodeWithTag("skill_passive_bonuses_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("passive_bonus_count").assertTextContains("0 Active", substring = true)
+
+        // Unlock Ironblood Vessel (+50 Max HP & +10 Poise) -> adds 2 passive bonus badges
+        composeRule.onNodeWithTag("skill_tree_list").performScrollToKey(SkillBranch.IRON.name)
+        composeRule.onNodeWithTag("toggle_skill_iron_vitality").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("skill_tree_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("skill_progression_summary")
+            .assertTextContains("1/9 Disciplines", substring = true)
+        composeRule.onNodeWithTag("skill_tree_list").performScrollToKey("skill_passive_bonuses")
+        composeRule.onNodeWithTag("passive_bonus_count").assertTextContains("2 Active", substring = true)
+        composeRule.onNodeWithTag("passive_bonus_chip_0").assertTextContains("+50 Max HP", substring = true)
+        composeRule.onNodeWithTag("passive_bonus_chip_1").assertTextContains("+10 Poise", substring = true)
+    }
 }

@@ -7,6 +7,9 @@ import com.example.audio.AudioCue
 import com.example.data.firebase.AshenRepository
 import com.example.data.firebase.ProgressionRepository
 import com.example.data.model.BeaconStatus
+import com.example.data.model.CloudProgressionMapper
+import com.example.data.model.CloudProgressionSnapshot
+import com.example.data.model.CloudQuestSnapshot
 import com.example.data.model.CoopBeacon
 import com.example.data.model.GameCatalog
 import com.example.data.model.InventoryItem
@@ -21,6 +24,7 @@ import com.example.data.model.WeatherType
 import com.example.data.quest.QuestGenerator
 import com.example.weather.WeatherManager
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +41,26 @@ sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
+}
+
+enum class CloudSyncPhase {
+    IDLE,
+    SYNCING,
+    SYNCED,
+    ERROR
+}
+
+data class CloudSyncUiState(
+    val phase: CloudSyncPhase = CloudSyncPhase.IDLE,
+    val lastSyncedAtMillis: Long? = null,
+    val syncedSkillPoints: Long = 0L,
+    val syncedUnlockedSkills: List<String> = emptyList(),
+    val activeQuestStates: List<CloudQuestSnapshot> = emptyList(),
+    val statusMessage: String = "Sanctum cloud ready",
+    val lastLoadedFromServer: Boolean = false
+) {
+    val unlockedSkillsCount: Int get() = syncedUnlockedSkills.size
+    val activeQuestsCount: Int get() = activeQuestStates.size
 }
 
 class GameViewModel(
@@ -62,8 +86,14 @@ class GameViewModel(
     private val _audioCueEvents = MutableSharedFlow<AudioCue>(extraBufferCapacity = 4)
     val audioCueEvents = _audioCueEvents.asSharedFlow()
 
+    private val _cloudLoadedEvents = MutableSharedFlow<CloudProgressionSnapshot>(extraBufferCapacity = 4)
+    val cloudLoadedEvents = _cloudLoadedEvents.asSharedFlow()
+
     private val _isMutating = MutableStateFlow(false)
     val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
+
+    private val _cloudSyncState = MutableStateFlow(CloudSyncUiState())
+    val cloudSyncState: StateFlow<CloudSyncUiState> = _cloudSyncState.asStateFlow()
 
     init {
         weatherManager.startSimulationLoop(viewModelScope)
@@ -71,6 +101,30 @@ class GameViewModel(
             progressionRepository.createOrInitializePlayerStats(defaultDisplayName)
                 .onFailure { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Failed to initialize knight profile.")
+                }
+        }
+        viewModelScope.launch {
+            progressionRepository.observeCloudSyncSnapshot(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud checkpoint", rootError)
+                }
+                .collect { record ->
+                    if (record != null) {
+                        _cloudSyncState.value = CloudSyncUiState(
+                            phase = CloudSyncPhase.SYNCED,
+                            lastSyncedAtMillis = record.updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
+                            syncedSkillPoints = record.skillPoints,
+                            syncedUnlockedSkills = record.unlockedSkills,
+                            activeQuestStates = record.activeQuestStates,
+                            statusMessage = "Synced ${record.skillPoints} AP • ${record.unlockedSkills.size} skills • ${record.activeQuestStates.size} active quests",
+                            lastLoadedFromServer = false
+                        )
+                    }
                 }
         }
     }
@@ -447,6 +501,89 @@ class GameViewModel(
                     coopRepository.updateBeaconStatus(activeSummon, BeaconStatus.COMPLETED)
                 }
             }
+        }
+    }
+
+    fun saveProgressionToCloud(
+        overrideSkillPoints: Long? = null,
+        overrideUnlockedSkills: List<String>? = null
+    ) {
+        val currentProfile = (profileState.value as? UiState.Success)?.data
+        if (currentProfile == null) {
+            _toastEvents.tryEmit("Knight profile not loaded yet.")
+            return
+        }
+        val quests = (questsState.value as? UiState.Success)?.data.orEmpty()
+        val profileToSave = currentProfile.copy(
+            skillPoints = overrideSkillPoints ?: currentProfile.skillPoints,
+            unlockedSkills = overrideUnlockedSkills ?: currentProfile.unlockedSkills
+        )
+
+        viewModelScope.launch {
+            _isMutating.value = true
+            _cloudSyncState.value = _cloudSyncState.value.copy(
+                phase = CloudSyncPhase.SYNCING,
+                statusMessage = "Saving skill points, unlocked skills & quests to Firestore..."
+            )
+            progressionRepository.savePlayerProgression(profileToSave, quests)
+                .onSuccess { snapshot ->
+                    _cloudSyncState.value = CloudSyncUiState(
+                        phase = CloudSyncPhase.SYNCED,
+                        lastSyncedAtMillis = snapshot.syncedAtMillis,
+                        syncedSkillPoints = snapshot.skillPoints,
+                        syncedUnlockedSkills = snapshot.unlockedSkills,
+                        activeQuestStates = snapshot.activeQuestStates,
+                        statusMessage = "Saved ${snapshot.skillPoints} AP • ${snapshot.unlockedSkills.size} skills • ${snapshot.activeQuestCount} active quests",
+                        lastLoadedFromServer = false
+                    )
+                    _toastEvents.tryEmit(
+                        "Cloud progression saved (${snapshot.skillPoints} AP, ${snapshot.unlockedSkills.size} skills, ${snapshot.activeQuestCount} quests)."
+                    )
+                }
+                .onFailure { err ->
+                    val message = err.localizedMessage ?: "Failed to save progression to cloud."
+                    _cloudSyncState.value = _cloudSyncState.value.copy(
+                        phase = CloudSyncPhase.ERROR,
+                        statusMessage = message
+                    )
+                    _toastEvents.tryEmit(message)
+                }
+            _isMutating.value = false
+        }
+    }
+
+    fun loadProgressionFromCloud(source: Source = Source.SERVER) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            _cloudSyncState.value = _cloudSyncState.value.copy(
+                phase = CloudSyncPhase.SYNCING,
+                statusMessage = "Loading progression from Firestore..."
+            )
+            progressionRepository.loadPlayerProgression(currentUserId, source)
+                .onSuccess { snapshot ->
+                    _cloudSyncState.value = CloudSyncUiState(
+                        phase = CloudSyncPhase.SYNCED,
+                        lastSyncedAtMillis = snapshot.syncedAtMillis,
+                        syncedSkillPoints = snapshot.skillPoints,
+                        syncedUnlockedSkills = snapshot.unlockedSkills,
+                        activeQuestStates = snapshot.activeQuestStates,
+                        statusMessage = "Loaded ${snapshot.skillPoints} AP • ${snapshot.unlockedSkills.size} skills • ${snapshot.activeQuestCount} active quests",
+                        lastLoadedFromServer = true
+                    )
+                    _cloudLoadedEvents.tryEmit(snapshot)
+                    _toastEvents.tryEmit(
+                        "Loaded from cloud (${snapshot.skillPoints} AP, ${snapshot.unlockedSkills.size} skills, ${snapshot.activeQuestCount} active quests)."
+                    )
+                }
+                .onFailure { err ->
+                    val message = err.localizedMessage ?: "Cloud unreachable — using local realm state."
+                    _cloudSyncState.value = _cloudSyncState.value.copy(
+                        phase = CloudSyncPhase.ERROR,
+                        statusMessage = message
+                    )
+                    _toastEvents.tryEmit(message)
+                }
+            _isMutating.value = false
         }
     }
 

@@ -25,6 +25,9 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backpack
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SportsMartialArts
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -57,7 +60,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -78,18 +83,23 @@ import com.example.audio.SoundManager
 import com.example.data.model.GameCatalog
 import com.example.data.model.QuestStatus
 import com.example.ui.combat.ArenaScreen
+import com.example.ui.components.CloudSyncDialog
 import com.example.ui.components.WeatherFilterOverlay
 import com.example.ui.theme.AshenBone
 import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CrimsonBlood
 import com.example.ui.theme.IronSurface
+import com.example.ui.theme.MistCyan
 import com.example.ui.theme.MutedParchment
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.StaminaEmerald
 import com.example.ui.theme.TarnishedGold
 import com.example.ui.viewmodel.BossViewModel
+import com.example.ui.viewmodel.CloudSyncPhase
 import com.example.ui.viewmodel.GameViewModel
+import com.example.ui.viewmodel.SkillTreeViewModel
 import com.example.ui.viewmodel.StaminaViewModel
 import com.example.ui.viewmodel.UiState
 import kotlinx.coroutines.flow.merge
@@ -155,7 +165,8 @@ fun MainScaffold(
     staminaViewModel: StaminaViewModel,
     bossViewModel: BossViewModel,
     soundManager: SoundManager,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    skillTreeViewModel: SkillTreeViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -172,12 +183,25 @@ fun MainScaffold(
     val activeWeather by viewModel.worldWeather.collectAsStateWithLifecycle()
     val weatherState by viewModel.weatherManager.weatherState.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val skillTreeUiState by skillTreeViewModel.uiState.collectAsStateWithLifecycle()
     val soundState by soundManager.soundState.collectAsStateWithLifecycle()
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
 
     val currentProfile = (profileState as? UiState.Success)?.data
     LaunchedEffect(currentProfile, activeWeather) {
         if (currentProfile != null) {
             staminaViewModel.syncModifiers(currentProfile, activeWeather)
+        }
+    }
+    LaunchedEffect(currentProfile, isMutating) {
+        if (currentProfile != null) {
+            skillTreeViewModel.syncFromProfile(currentProfile, isMutating)
+        }
+    }
+    LaunchedEffect(viewModel, skillTreeViewModel) {
+        viewModel.cloudLoadedEvents.collect { snapshot ->
+            skillTreeViewModel.syncFromProfile(snapshot.profile, isMutating = false)
         }
     }
 
@@ -192,8 +216,8 @@ fun MainScaffold(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(viewModel, staminaViewModel) {
-        merge(viewModel.toastEvents, staminaViewModel.staminaEvents).collect { msg ->
+    LaunchedEffect(viewModel, staminaViewModel, skillTreeViewModel) {
+        merge(viewModel.toastEvents, staminaViewModel.staminaEvents, skillTreeViewModel.skillEvents).collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -257,6 +281,24 @@ fun MainScaffold(
                             }
                         },
                         actions = {
+                            IconButton(
+                                onClick = { showCloudSyncDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("topbar_cloud_sync_button")
+                            ) {
+                                val (cloudIcon, cloudTint) = when (cloudSyncState.phase) {
+                                    CloudSyncPhase.SYNCED -> Icons.Filled.CloudDone to StaminaEmerald
+                                    CloudSyncPhase.SYNCING -> Icons.Filled.CloudSync to TarnishedGold
+                                    CloudSyncPhase.ERROR -> Icons.Filled.CloudOff to CrimsonBlood
+                                    CloudSyncPhase.IDLE -> Icons.Filled.CloudSync to MistCyan
+                                }
+                                Icon(
+                                    imageVector = cloudIcon,
+                                    contentDescription = "Cloud Progression Sync",
+                                    tint = cloudTint
+                                )
+                            }
                             if (!isInMarket) {
                                 IconButton(
                                     onClick = { navigateToTab(ROUTE_WORLD) },
@@ -471,7 +513,16 @@ fun MainScaffold(
                                     isMutating = isMutating,
                                     onSaveCustomization = viewModel::customizeKnight,
                                     onUpgradeWeapon = { viewModel.upgradeWeapon(profile) },
-                                    onUpgradeArmor = { viewModel.upgradeArmor(profile) }
+                                    onUpgradeArmor = { viewModel.upgradeArmor(profile) },
+                                    cloudSyncState = cloudSyncState,
+                                    activeQuests = quests,
+                                    onSaveToCloud = {
+                                        viewModel.saveProgressionToCloud(
+                                            overrideSkillPoints = skillTreeUiState.profile.skillPoints,
+                                            overrideUnlockedSkills = skillTreeUiState.profile.unlockedSkills
+                                        )
+                                    },
+                                    onLoadFromCloud = { viewModel.loadProgressionFromCloud() }
                                 )
                             }
 
@@ -494,10 +545,17 @@ fun MainScaffold(
 
                             composable(ROUTE_SKILLS) {
                                 SkillTreeScreen(
-                                    profile = profile,
-                                    isMutating = isMutating,
-                                    onToggleSkill = { node -> viewModel.toggleSkill(profile, node) },
-                                    onRespecSkills = { viewModel.respecSkillTree(profile) }
+                                    skillTreeViewModel = skillTreeViewModel,
+                                    onToggleSkill = { node ->
+                                        skillTreeViewModel.toggleSkill(node) { validatedNode ->
+                                            viewModel.toggleSkill(profile, validatedNode)
+                                        }
+                                    },
+                                    onRespecSkills = {
+                                        skillTreeViewModel.respecAll {
+                                            viewModel.respecSkillTree(profile)
+                                        }
+                                    }
                                 )
                             }
 
@@ -572,6 +630,24 @@ fun MainScaffold(
             WeatherFilterOverlay(
                 weatherState = weatherState,
                 particleOpacityScale = 0.55f
+            )
+        }
+        if (showCloudSyncDialog && currentProfile != null) {
+            val activeQuestsList = (questsState as? UiState.Success)?.data.orEmpty()
+            CloudSyncDialog(
+                syncState = cloudSyncState,
+                currentSkillPoints = skillTreeUiState.profile.skillPoints,
+                currentUnlockedSkillsCount = skillTreeUiState.profile.unlockedSkills.size,
+                activeQuests = activeQuestsList,
+                isBusy = isMutating,
+                onSaveToCloud = {
+                    viewModel.saveProgressionToCloud(
+                        overrideSkillPoints = skillTreeUiState.profile.skillPoints,
+                        overrideUnlockedSkills = skillTreeUiState.profile.unlockedSkills
+                    )
+                },
+                onLoadFromCloud = { viewModel.loadProgressionFromCloud() },
+                onDismiss = { showCloudSyncDialog = false }
             )
         }
     }

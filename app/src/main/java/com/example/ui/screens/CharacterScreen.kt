@@ -55,8 +55,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.GameCatalog
 import com.example.data.model.OriginClass
 import com.example.data.model.PreferredWeather
+import com.example.data.model.ProceduralQuest
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
+import com.example.ui.components.CloudSyncCard
 import com.example.ui.theme.AshenBone
 import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
@@ -66,6 +68,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.StaminaEmerald
 import com.example.ui.theme.TarnishedGold
+import com.example.ui.viewmodel.CloudSyncUiState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -75,7 +78,11 @@ fun CharacterScreen(
     onSaveCustomization: (String, OriginClass, WeaponType, String, PreferredWeather) -> Unit,
     onUpgradeWeapon: () -> Unit,
     onUpgradeArmor: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cloudSyncState: CloudSyncUiState? = null,
+    activeQuests: List<ProceduralQuest> = emptyList(),
+    onSaveToCloud: () -> Unit = {},
+    onLoadFromCloud: () -> Unit = {}
 ) {
     var knightName by remember(profile.knightName) { mutableStateOf(profile.knightName) }
     var selectedOrigin by remember(profile.originClass) { mutableStateOf(profile.originEnum()) }
@@ -208,6 +215,20 @@ fun CharacterScreen(
                             Text("Poise: ${profile.effectivePoise()} • Vials: ${profile.flaskCharges()}", style = MaterialTheme.typography.bodyMedium, color = MutedParchment)
                         }
                     }
+                }
+            }
+
+            if (cloudSyncState != null) {
+                item(key = "character_cloud_sync") {
+                    CloudSyncCard(
+                        syncState = cloudSyncState,
+                        currentSkillPoints = profile.skillPoints,
+                        currentUnlockedSkillsCount = profile.unlockedSkills.size,
+                        activeQuests = activeQuests,
+                        isBusy = isMutating,
+                        onSaveToCloud = onSaveToCloud,
+                        onLoadFromCloud = onLoadFromCloud
+                    )
                 }
             }
 

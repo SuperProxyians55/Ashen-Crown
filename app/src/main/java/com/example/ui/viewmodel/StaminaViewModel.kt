@@ -104,11 +104,12 @@ class StaminaViewModel @JvmOverloads constructor(
     private var regenJob: Job? = null
 
     fun syncModifiers(profile: UserProfile, weather: WeatherType) {
+        val passives = profile.passiveBonuses()
         val maxStam = profile.effectiveMaxStamina().toFloat().coerceAtLeast(40f)
-        val skillRegen = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
-        val guardFactor = if ("iron_bastion" in profile.unlockedSkills) 0.64f else 1.0f
+        val skillRegen = passives.staminaRegenMultiplier
+        val guardFactor = passives.guardStaminaCostFactor
         val weaponFactor = profile.weaponEnum().staminaCostFactor
-        comboManager.setFrenzyUnlocked("cinder_frenzy" in profile.unlockedSkills)
+        comboManager.setFrenzyUnlocked(passives.comboFrenzyEnabled)
 
         _staminaState.update { state ->
             val wasFull = state.currentStamina >= state.maxStamina - 0.5f
@@ -125,11 +126,12 @@ class StaminaViewModel @JvmOverloads constructor(
     }
 
     fun resetForEncounter(profile: UserProfile, weather: WeatherType) {
+        val passives = profile.passiveBonuses()
         val maxStam = profile.effectiveMaxStamina().toFloat().coerceAtLeast(40f)
-        val skillRegen = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
-        val guardFactor = if ("iron_bastion" in profile.unlockedSkills) 0.64f else 1.0f
+        val skillRegen = passives.staminaRegenMultiplier
+        val guardFactor = passives.guardStaminaCostFactor
         val weaponFactor = profile.weaponEnum().staminaCostFactor
-        comboManager.setFrenzyUnlocked("cinder_frenzy" in profile.unlockedSkills)
+        comboManager.setFrenzyUnlocked(passives.comboFrenzyEnabled)
         comboManager.resetAll()
 
         _staminaState.value = StaminaState(

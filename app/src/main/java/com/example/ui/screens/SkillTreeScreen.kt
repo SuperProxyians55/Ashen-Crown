@@ -89,10 +89,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import com.example.data.model.GameCatalog
+import com.example.data.model.PassiveAbilityBonuses
 import com.example.data.model.SkillBranch
 import com.example.data.model.SkillNode
+import com.example.data.model.SkillNodeStatus
 import com.example.data.model.UserProfile
 import com.example.ui.theme.AshenBone
 import com.example.ui.theme.BrightEmber
@@ -105,6 +108,11 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.StaminaEmerald
 import com.example.ui.theme.TarnishedGold
+import com.example.ui.viewmodel.BranchProgressionSummary
+import com.example.ui.viewmodel.SkillNodeUiModel
+import com.example.ui.viewmodel.SkillTreeStateMapper
+import com.example.ui.viewmodel.SkillTreeUiState
+import com.example.ui.viewmodel.SkillTreeViewModel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -141,7 +149,27 @@ private val BADGE_PARTICLES = listOf(
     AmbientParticleSeed(0.88f, 0.62f, 1.05f, 1.9f, 3f, 0.72f)
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SkillTreeScreen(
+    skillTreeViewModel: SkillTreeViewModel,
+    onToggleSkill: (SkillNode) -> Unit = { skillTreeViewModel.toggleSkill(it) },
+    onRespecSkills: () -> Unit = { skillTreeViewModel.respecAll() },
+    modifier: Modifier = Modifier
+) {
+    val uiState by skillTreeViewModel.uiState.collectAsStateWithLifecycle()
+    SkillTreeContent(
+        uiState = uiState,
+        onSelectBranch = skillTreeViewModel::selectBranch,
+        onSelectNode = { node -> skillTreeViewModel.selectNode(node.id) },
+        onToggleSkill = { node ->
+            skillTreeViewModel.selectNode(node.id)
+            onToggleSkill(node)
+        },
+        onRespecSkills = onRespecSkills,
+        modifier = modifier
+    )
+}
+
 @Composable
 fun SkillTreeScreen(
     profile: UserProfile,
@@ -152,30 +180,45 @@ fun SkillTreeScreen(
 ) {
     var selectedBranch by remember { mutableStateOf<SkillBranch?>(null) }
     var selectedNodeId by remember {
-        mutableStateOf(
-            GameCatalog.skills.firstOrNull { node ->
-                node.id !in profile.unlockedSkills &&
-                    (node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills) &&
-                    profile.skillPoints >= node.costPoints
-            }?.id ?: GameCatalog.skills.first().id
+        mutableStateOf(SkillTreeStateMapper.defaultSelectedNodeId(profile))
+    }
+
+    val uiState = remember(profile, selectedBranch, selectedNodeId, isMutating) {
+        SkillTreeStateMapper.buildUiState(
+            profile = profile,
+            selectedBranch = selectedBranch,
+            selectedNodeId = selectedNodeId,
+            isMutating = isMutating
         )
     }
 
-    val visibleBranches = remember(selectedBranch) {
-        selectedBranch?.let { listOf(it) } ?: SkillBranch.entries
-    }
-    val totalInvestedPoints = remember(profile.unlockedSkills) {
-        GameCatalog.skills
-            .filter { it.id in profile.unlockedSkills }
-            .sumOf { it.costPoints }
-    }
-    val hasUnlockableNode = remember(profile.unlockedSkills, profile.skillPoints) {
-        GameCatalog.skills.any { node ->
-            val unlocked = node.id in profile.unlockedSkills
-            val prereqMet = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
-            !unlocked && prereqMet && profile.skillPoints >= node.costPoints
-        }
-    }
+    SkillTreeContent(
+        uiState = uiState,
+        onSelectBranch = { branch -> selectedBranch = branch },
+        onSelectNode = { node -> selectedNodeId = node.id },
+        onToggleSkill = { node ->
+            selectedNodeId = node.id
+            onToggleSkill(node)
+        },
+        onRespecSkills = onRespecSkills,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillTreeContent(
+    uiState: SkillTreeUiState,
+    onSelectBranch: (SkillBranch?) -> Unit,
+    onSelectNode: (SkillNode) -> Unit,
+    onToggleSkill: (SkillNode) -> Unit,
+    onRespecSkills: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val profile = uiState.profile
+    val progression = uiState.progression
+    val totalInvestedPoints = progression.investedSkillPoints
+    val hasUnlockableNode = uiState.hasUnlockableNode
 
     val infiniteTransition = rememberInfiniteTransition(label = "skill_tree_ambient")
     val particleClock by infiniteTransition.animateFloat(
@@ -198,22 +241,22 @@ fun SkillTreeScreen(
     )
 
     val animatedHp by animateIntAsState(
-        targetValue = profile.effectiveMaxHealth(),
+        targetValue = progression.effectiveMaxHealth,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "stat_hp"
     )
     val animatedStam by animateIntAsState(
-        targetValue = profile.effectiveMaxStamina(),
+        targetValue = progression.effectiveMaxStamina,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "stat_stam"
     )
     val animatedAtk by animateIntAsState(
-        targetValue = profile.effectiveAttackPower(),
+        targetValue = progression.effectiveAttackPower,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "stat_atk"
     )
     val animatedVials by animateIntAsState(
-        targetValue = profile.flaskCharges(),
+        targetValue = progression.flaskCharges,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "stat_vials"
     )
@@ -255,6 +298,12 @@ fun SkillTreeScreen(
                                     text = "SKILL PROGRESSION TREE",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = TarnishedGold
+                                )
+                                Text(
+                                    text = "Lvl ${progression.level} • ${progression.unlockedSkillCount}/${progression.totalSkillCount} Disciplines (${progression.completionPercent}%)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StaminaEmerald,
+                                    modifier = Modifier.testTag("skill_progression_summary")
                                 )
                                 Text(
                                     text = if (hasUnlockableNode) {
@@ -338,7 +387,7 @@ fun SkillTreeScreen(
                         ) {
                             OutlinedButton(
                                 onClick = onRespecSkills,
-                                enabled = !isMutating,
+                                enabled = !uiState.isMutating,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -359,6 +408,15 @@ fun SkillTreeScreen(
                 }
             }
 
+            // Aggregated Passive Ability Bonuses Panel
+            item(key = "skill_passive_bonuses") {
+                PassiveAbilityBonusesCard(
+                    bonuses = uiState.passiveBonuses,
+                    activeBonusLabels = uiState.activeBonusLabels,
+                    effectivePoise = progression.effectivePoise
+                )
+            }
+
             // Branch Filter Chips
             item {
                 FlowRow(
@@ -366,8 +424,8 @@ fun SkillTreeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = selectedBranch == null,
-                        onClick = { selectedBranch = null },
+                        selected = uiState.selectedBranch == null,
+                        onClick = { onSelectBranch(null) },
                         label = { Text("All Paths") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = TarnishedGold,
@@ -382,8 +440,8 @@ fun SkillTreeScreen(
                     SkillBranch.entries.forEach { branch ->
                         val accent = branchAccentColor(branch)
                         FilterChip(
-                            selected = selectedBranch == branch,
-                            onClick = { selectedBranch = branch },
+                            selected = uiState.selectedBranch == branch,
+                            onClick = { onSelectBranch(branch) },
                             label = { Text(branch.title.removePrefix("Path of ")) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = accent,
@@ -402,25 +460,21 @@ fun SkillTreeScreen(
             // Interactive Custom Canvas Skill Constellation Map
             item(key = "skill_constellation_canvas") {
                 SkillConstellationCard(
-                    profile = profile,
-                    selectedBranch = selectedBranch,
-                    selectedNodeId = selectedNodeId,
-                    isMutating = isMutating,
+                    uiState = uiState,
                     particleClock = particleClock,
                     readyPulse = readyPulse,
-                    onSelectNode = { node -> selectedNodeId = node.id },
+                    onSelectNode = onSelectNode,
                     onToggleSkill = onToggleSkill
                 )
             }
 
             // Branch Cards with Toggleable Skill Nodes
-            visibleBranches.forEach { branch ->
+            uiState.visibleBranches.forEach { branchSummary ->
+                val branch = branchSummary.branch
                 item(key = branch.name) {
                     val branchAccent = branchAccentColor(branch)
-                    val nodes = GameCatalog.skills.filter { it.branch == branch }.sortedBy { it.tier }
-                    val unlockedCount = nodes.count { it.id in profile.unlockedSkills }
                     val branchProgress by animateFloatAsState(
-                        targetValue = if (nodes.isEmpty()) 0f else unlockedCount.toFloat() / nodes.size.toFloat(),
+                        targetValue = branchSummary.progressFraction,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMediumLow
@@ -453,7 +507,11 @@ fun SkillTreeScreen(
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text(
-                                        text = "$unlockedCount/${nodes.size}",
+                                        text = if (branchSummary.isMastered) {
+                                            "Mastered ${branchSummary.unlockedCount}/${branchSummary.totalCount}"
+                                        } else {
+                                            "${branchSummary.unlockedCount}/${branchSummary.totalCount}"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = branchAccent,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -473,21 +531,14 @@ fun SkillTreeScreen(
 
                             Spacer(modifier = Modifier.height(2.dp))
 
-                            nodes.forEachIndexed { idx, node ->
-                                val isUnlocked = node.id in profile.unlockedSkills
-                                val prereqNode = node.prerequisiteId?.let { prereqId ->
-                                    GameCatalog.skills.firstOrNull { it.id == prereqId }
-                                }
-                                val prereqMet = prereqNode == null || prereqNode.id in profile.unlockedSkills
-                                val hasEnoughPoints = profile.skillPoints >= node.costPoints
-                                val canToggle = !isMutating && (isUnlocked || (prereqMet && hasEnoughPoints))
-
+                            branchSummary.nodes.forEachIndexed { idx, nodeState ->
+                                val node = nodeState.node
                                 if (idx > 0) {
                                     val connectorColor by animateColorAsState(
                                         targetValue = when {
-                                            isUnlocked -> StaminaEmerald
-                                            prereqMet && hasEnoughPoints -> branchAccent
-                                            prereqMet -> branchAccent.copy(alpha = 0.55f)
+                                            nodeState.isUnlocked -> StaminaEmerald
+                                            nodeState.prereqMet && nodeState.hasEnoughPoints -> branchAccent
+                                            nodeState.prereqMet -> branchAccent.copy(alpha = 0.55f)
                                             else -> CharcoalBorder
                                         },
                                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -504,22 +555,121 @@ fun SkillTreeScreen(
 
                                 SkillToggleRow(
                                     node = node,
-                                    prereqName = prereqNode?.name,
+                                    prereqName = nodeState.prereqName,
                                     accent = branchAccent,
-                                    isUnlocked = isUnlocked,
-                                    prereqMet = prereqMet,
-                                    hasEnoughPoints = hasEnoughPoints,
-                                    canToggle = canToggle,
-                                    isSelected = selectedNodeId == node.id,
+                                    isUnlocked = nodeState.isUnlocked,
+                                    prereqMet = nodeState.prereqMet,
+                                    hasEnoughPoints = nodeState.hasEnoughPoints,
+                                    canToggle = nodeState.canToggle,
+                                    isSelected = uiState.selectedNodeId == node.id,
                                     particleClock = particleClock,
                                     readyPulse = readyPulse,
-                                    onSelect = { selectedNodeId = node.id },
-                                    onToggle = {
-                                        selectedNodeId = node.id
-                                        onToggleSkill(node)
-                                    }
+                                    onSelect = { onSelectNode(node) },
+                                    onToggle = { onToggleSkill(node) }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PassiveAbilityBonusesCard(
+    bonuses: PassiveAbilityBonuses,
+    activeBonusLabels: List<String>,
+    effectivePoise: Int
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, CharcoalBorder, RoundedCornerShape(16.dp))
+            .testTag("skill_passive_bonuses_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ACTIVE PASSIVE BONUSES",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TarnishedGold
+                )
+                Surface(
+                    color = if (activeBonusLabels.isNotEmpty()) StaminaEmerald.copy(alpha = 0.16f) else IronSurface,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "${activeBonusLabels.size} Active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeBonusLabels.isNotEmpty()) StaminaEmerald else MutedParchment,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("passive_bonus_count")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SkillBonusPill("POISE", "$effectivePoise", TarnishedGold, Modifier.weight(1f))
+                SkillBonusPill(
+                    "GUARD",
+                    "${(bonuses.guardDamageAbsorption * 100f).roundToInt()}%",
+                    MistCyan,
+                    Modifier.weight(1f)
+                )
+                SkillBonusPill(
+                    "REGEN",
+                    "${(bonuses.staminaRegenMultiplier * 100f).roundToInt()}%",
+                    StaminaEmerald,
+                    Modifier.weight(1f)
+                )
+                SkillBonusPill(
+                    "RIPOSTE",
+                    String.format(java.util.Locale.US, "%.2fx", bonuses.counterDamageFactor),
+                    BrightEmber,
+                    Modifier.weight(1f)
+                )
+            }
+
+            if (activeBonusLabels.isEmpty()) {
+                Text(
+                    text = "No discipline passives ignited yet. Unlock skills below to awaken combat bonuses.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedParchment
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeBonusLabels.forEachIndexed { idx, bonusLabel ->
+                        Surface(
+                            color = IronSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.border(1.dp, StaminaEmerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        ) {
+                            Text(
+                                text = bonusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AshenBone,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("passive_bonus_chip_$idx")
+                            )
                         }
                     }
                 }
@@ -866,44 +1016,23 @@ private fun AmbientParticleCanvas(
     }
 }
 
-private enum class NodeAcquisitionState(val label: String) {
-    UNLOCKED("UNLOCKED"),
-    AVAILABLE("AVAILABLE"),
-    LOCKED("LOCKED")
-}
-
-private fun acquisitionStateOf(node: SkillNode, profile: UserProfile): NodeAcquisitionState {
-    if (node.id in profile.unlockedSkills) return NodeAcquisitionState.UNLOCKED
-    val prereqMet = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
-    return if (prereqMet && profile.skillPoints >= node.costPoints) {
-        NodeAcquisitionState.AVAILABLE
-    } else {
-        NodeAcquisitionState.LOCKED
-    }
-}
-
 @Composable
 private fun SkillConstellationCard(
-    profile: UserProfile,
-    selectedBranch: SkillBranch?,
-    selectedNodeId: String,
-    isMutating: Boolean,
+    uiState: SkillTreeUiState,
     particleClock: Float,
     readyPulse: Float,
     onSelectNode: (SkillNode) -> Unit,
     onToggleSkill: (SkillNode) -> Unit
 ) {
-    val selectedNode = remember(selectedNodeId) {
-        GameCatalog.skills.firstOrNull { it.id == selectedNodeId } ?: GameCatalog.skills.first()
-    }
-    val selectedState = acquisitionStateOf(selectedNode, profile)
+    val profile = uiState.profile
+    val selectedBranch = uiState.selectedBranch
+    val selectedNodeId = uiState.selectedNodeId
+    val selectedNodeModel = uiState.selectedNodeState()
+    val selectedNode = selectedNodeModel.node
+    val selectedState = selectedNodeModel.status
     val selectedAccent = branchAccentColor(selectedNode.branch)
-    val prereqNode = selectedNode.prerequisiteId?.let { id -> GameCatalog.skills.firstOrNull { it.id == id } }
-    val prereqMet = prereqNode == null || prereqNode.id in profile.unlockedSkills
-    val canToggleSelected = !isMutating && (
-        selectedState == NodeAcquisitionState.UNLOCKED ||
-            selectedState == NodeAcquisitionState.AVAILABLE
-        )
+    val prereqMet = selectedNodeModel.prereqMet
+    val canToggleSelected = selectedNodeModel.canToggle
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -975,6 +1104,9 @@ private fun SkillConstellationCard(
                         )
                     }
                 }
+                val statusById = remember(uiState.nodes) {
+                    uiState.nodes.associate { it.node.id to it.status }
+                }
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     // Subtle astronomical rings anchored at Ashen Crown Core
@@ -996,7 +1128,7 @@ private fun SkillConstellationCard(
                             nodeOffsets[parent] ?: rootCenter
                         }
                         val end = nodeOffsets[node] ?: return@forEach
-                        val nodeAcq = acquisitionStateOf(node, profile)
+                        val nodeAcq = statusById[node.id] ?: SkillNodeStatus.LOCKED
                         val branchColor = branchAccentColor(node.branch)
                         val branchDimmed = selectedBranch != null && selectedBranch != node.branch
                         val alphaScale = if (branchDimmed) 0.28f else 1f
@@ -1008,7 +1140,7 @@ private fun SkillConstellationCard(
                         }
 
                         when (nodeAcq) {
-                            NodeAcquisitionState.UNLOCKED -> {
+                            SkillNodeStatus.UNLOCKED -> {
                                 drawPath(
                                     path = path,
                                     color = StaminaEmerald.copy(alpha = 0.28f * alphaScale),
@@ -1020,7 +1152,7 @@ private fun SkillConstellationCard(
                                     style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
                                 )
                             }
-                            NodeAcquisitionState.AVAILABLE -> {
+                            SkillNodeStatus.AVAILABLE -> {
                                 drawPath(
                                     path = path,
                                     color = branchColor.copy(alpha = (0.45f + 0.45f * readyPulse) * alphaScale),
@@ -1034,7 +1166,7 @@ private fun SkillConstellationCard(
                                     )
                                 )
                             }
-                            NodeAcquisitionState.LOCKED -> {
+                            SkillNodeStatus.LOCKED -> {
                                 val prereqDone = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
                                 val lineColor = if (prereqDone) {
                                     branchColor.copy(alpha = 0.35f * alphaScale)
@@ -1069,7 +1201,7 @@ private fun SkillConstellationCard(
 
                     // Draw Skill Nodes reflecting acquisition state
                     nodeOffsets.forEach { (node, pos) ->
-                        val acq = acquisitionStateOf(node, profile)
+                        val acq = statusById[node.id] ?: SkillNodeStatus.LOCKED
                         val branchColor = branchAccentColor(node.branch)
                         val isSelected = node.id == selectedNodeId
                         val dimmed = selectedBranch != null && selectedBranch != node.branch
@@ -1086,7 +1218,7 @@ private fun SkillConstellationCard(
                         }
 
                         when (acq) {
-                            NodeAcquisitionState.UNLOCKED -> {
+                            SkillNodeStatus.UNLOCKED -> {
                                 drawCircle(
                                     color = StaminaEmerald.copy(alpha = 0.24f * alphaScale),
                                     radius = nodeRadius + 8.dp.toPx(),
@@ -1103,7 +1235,7 @@ private fun SkillConstellationCard(
                                     center = pos
                                 )
                             }
-                            NodeAcquisitionState.AVAILABLE -> {
+                            SkillNodeStatus.AVAILABLE -> {
                                 drawCircle(
                                     color = branchColor.copy(alpha = (0.20f + 0.22f * readyPulse) * alphaScale),
                                     radius = nodeRadius + (6f + 4f * readyPulse).dp.toPx(),
@@ -1126,7 +1258,7 @@ private fun SkillConstellationCard(
                                     center = pos
                                 )
                             }
-                            NodeAcquisitionState.LOCKED -> {
+                            SkillNodeStatus.LOCKED -> {
                                 drawCircle(
                                     color = ObsidianBg,
                                     radius = nodeRadius,
@@ -1145,7 +1277,7 @@ private fun SkillConstellationCard(
 
                 // Accessible 48.dp touch targets aligned over each node on the Canvas
                 nodeOffsets.forEach { (node, pos) ->
-                    val acq = acquisitionStateOf(node, profile)
+                    val acq = statusById[node.id] ?: SkillNodeStatus.LOCKED
                     Box(
                         modifier = Modifier
                             .offset {
@@ -1187,9 +1319,9 @@ private fun SkillConstellationCard(
                     .border(
                         1.dp,
                         when (selectedState) {
-                            NodeAcquisitionState.UNLOCKED -> StaminaEmerald
-                            NodeAcquisitionState.AVAILABLE -> selectedAccent
-                            NodeAcquisitionState.LOCKED -> CharcoalBorder
+                            SkillNodeStatus.UNLOCKED -> StaminaEmerald
+                            SkillNodeStatus.AVAILABLE -> selectedAccent
+                            SkillNodeStatus.LOCKED -> CharcoalBorder
                         },
                         RoundedCornerShape(12.dp)
                     )
@@ -1216,9 +1348,9 @@ private fun SkillConstellationCard(
                             )
                             Surface(
                                 color = when (selectedState) {
-                                    NodeAcquisitionState.UNLOCKED -> StaminaEmerald.copy(alpha = 0.2f)
-                                    NodeAcquisitionState.AVAILABLE -> selectedAccent.copy(alpha = 0.2f)
-                                    NodeAcquisitionState.LOCKED -> CrimsonBlood.copy(alpha = 0.18f)
+                                    SkillNodeStatus.UNLOCKED -> StaminaEmerald.copy(alpha = 0.2f)
+                                    SkillNodeStatus.AVAILABLE -> selectedAccent.copy(alpha = 0.2f)
+                                    SkillNodeStatus.LOCKED -> CrimsonBlood.copy(alpha = 0.18f)
                                 },
                                 shape = RoundedCornerShape(6.dp)
                             ) {
@@ -1226,9 +1358,9 @@ private fun SkillConstellationCard(
                                     text = selectedState.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when (selectedState) {
-                                        NodeAcquisitionState.UNLOCKED -> StaminaEmerald
-                                        NodeAcquisitionState.AVAILABLE -> selectedAccent
-                                        NodeAcquisitionState.LOCKED -> CrimsonBlood
+                                        SkillNodeStatus.UNLOCKED -> StaminaEmerald
+                                        SkillNodeStatus.AVAILABLE -> selectedAccent
+                                        SkillNodeStatus.LOCKED -> CrimsonBlood
                                     },
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
@@ -1236,8 +1368,8 @@ private fun SkillConstellationCard(
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = if (selectedState == NodeAcquisitionState.LOCKED && !prereqMet) {
-                                "${selectedNode.description} (Requires ${prereqNode?.name ?: "previous tier"})"
+                            text = if (selectedState == SkillNodeStatus.LOCKED && !prereqMet) {
+                                "${selectedNode.description} (Requires ${selectedNodeModel.prereqName ?: "previous tier"})"
                             } else {
                                 selectedNode.description
                             },
@@ -1253,11 +1385,11 @@ private fun SkillConstellationCard(
                         enabled = canToggleSelected,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = when (selectedState) {
-                                NodeAcquisitionState.UNLOCKED -> CharcoalBorder
-                                NodeAcquisitionState.AVAILABLE -> selectedAccent
-                                NodeAcquisitionState.LOCKED -> SlateSurface
+                                SkillNodeStatus.UNLOCKED -> CharcoalBorder
+                                SkillNodeStatus.AVAILABLE -> selectedAccent
+                                SkillNodeStatus.LOCKED -> SlateSurface
                             },
-                            contentColor = if (selectedState == NodeAcquisitionState.AVAILABLE) ObsidianBg else AshenBone
+                            contentColor = if (selectedState == SkillNodeStatus.AVAILABLE) ObsidianBg else AshenBone
                         ),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -1267,9 +1399,9 @@ private fun SkillConstellationCard(
                     ) {
                         Text(
                             text = when (selectedState) {
-                                NodeAcquisitionState.UNLOCKED -> "Refund"
-                                NodeAcquisitionState.AVAILABLE -> "Unlock (${selectedNode.costPoints} AP)"
-                                NodeAcquisitionState.LOCKED -> "Locked"
+                                SkillNodeStatus.UNLOCKED -> "Refund"
+                                SkillNodeStatus.AVAILABLE -> "Unlock (${selectedNode.costPoints} AP)"
+                                SkillNodeStatus.LOCKED -> "Locked"
                             },
                             style = MaterialTheme.typography.labelMedium
                         )

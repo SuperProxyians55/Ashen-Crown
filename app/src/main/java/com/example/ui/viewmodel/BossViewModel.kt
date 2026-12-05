@@ -4,13 +4,17 @@ import androidx.lifecycle.ViewModel
 import com.example.data.model.BossDefinition
 import com.example.data.model.GameCatalog
 import com.example.ui.combat.BossAIState
+import com.example.ui.combat.BossCombatPattern
+import com.example.ui.combat.BossManagedState
+import com.example.ui.combat.BossPatternTransitionEvent
+import com.example.ui.combat.BossPhase
+import com.example.ui.combat.BossStateManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.max
 
 data class BossUiState(
     val bossId: String = "vaelor_warden",
@@ -26,7 +30,11 @@ data class BossUiState(
     val isPhaseTwo: Boolean = false,
     val isStaggered: Boolean = false,
     val isDefeated: Boolean = false,
-    val statusBannerText: String? = null
+    val statusBannerText: String? = null,
+    val bossPhase: BossPhase = BossPhase.PHASE_ONE,
+    val bossPattern: BossCombatPattern = BossCombatPattern.AGGRESSIVE,
+    val patternTimerRemaining: Float = BossCombatPattern.AGGRESSIVE.baseDurationSeconds,
+    val transitionCount: Int = 0
 ) {
     val healthProgress: Float
         get() = if (maxHp > 0f) (currentHp / maxHp).coerceIn(0f, 1f) else 0f
@@ -37,95 +45,89 @@ data class BossUiState(
     val isCriticalHealth: Boolean
         get() = !isDefeated && healthProgress <= 0.25f
 
+    val isPhaseThree: Boolean
+        get() = bossPhase == BossPhase.PHASE_THREE
+
+    val isDefensivePattern: Boolean
+        get() = bossPattern.isDefensive
+
+    val isAggressivePattern: Boolean
+        get() = bossPattern.isAggressive
+
     val statusLabel: String
         get() = when {
             isDefeated -> "SLAIN"
             isStaggered -> "STAGGERED"
+            isPhaseThree -> "PHASE III • FINAL FRENZY"
             isPhaseTwo -> "PHASE II • ENRAGED"
             else -> region.uppercase()
         }
 }
 
-class BossViewModel : ViewModel() {
+class BossViewModel @JvmOverloads constructor(
+    val stateManager: BossStateManager = BossStateManager()
+) : ViewModel() {
 
-    private var activeBoss: BossDefinition = GameCatalog.bosses.first()
-
-    private val _bossState = MutableStateFlow(stateForBoss(activeBoss))
+    private val _bossState = MutableStateFlow(toUiState(stateManager.state.value))
     val bossState: StateFlow<BossUiState> = _bossState.asStateFlow()
+
+    val transitionEvents: SharedFlow<BossPatternTransitionEvent> = stateManager.transitionEvents
 
     private val _defeatEvents = MutableSharedFlow<BossUiState>(extraBufferCapacity = 2)
     val defeatEvents: SharedFlow<BossUiState> = _defeatEvents.asSharedFlow()
 
     fun initializeEncounter(boss: BossDefinition) {
-        activeBoss = boss
-        _bossState.value = stateForBoss(boss)
+        stateManager.initialize(boss)
+        _bossState.value = toUiState(stateManager.state.value)
     }
 
     fun resetEncounter() {
-        _bossState.value = stateForBoss(activeBoss)
+        stateManager.reset()
+        _bossState.value = toUiState(stateManager.state.value)
+    }
+
+    fun tickBossBehavior(deltaSeconds: Float, distanceToPlayerPx: Float = 140f) {
+        val managed = stateManager.tick(deltaSeconds, distanceToPlayerPx)
+        _bossState.value = toUiState(managed)
+    }
+
+    fun forcePattern(pattern: BossCombatPattern, reason: String = "Tactical Shift") {
+        val managed = stateManager.transitionToPattern(pattern, reason)
+        _bossState.value = toUiState(managed)
     }
 
     /**
-     * Applies direct player attack damage and poise shock to the boss,
-     * advancing phase II, stagger, and defeat transitions reactively.
+     * Applies direct player attack damage and poise shock to the boss through [BossStateManager],
+     * advancing multi-phase, aggressive/defensive pattern, stagger, and defeat transitions reactively.
      */
     fun applyPlayerAttack(
         damage: Float,
-        poiseDamage: Float = 0f
+        poiseDamage: Float = 0f,
+        isHeavyOrCounter: Boolean = false,
+        applyPatternMitigation: Boolean = false
     ) {
-        val current = _bossState.value
-        if (current.isDefeated || damage <= 0f) return
-
-        val nextHp = max(0f, current.currentHp - damage)
-        val defeated = nextHp <= 0f
-        val enteredPhaseTwo = !defeated && (current.isPhaseTwo || nextHp <= current.maxHp * 0.5f)
-
-        var nextPoise = max(0f, current.currentPoise - poiseDamage.coerceAtLeast(0f))
-        var nextStaggered = current.isStaggered
-        if (!defeated && poiseDamage > 0f && nextPoise <= 0f && !current.isStaggered) {
-            nextStaggered = true
-            nextPoise = current.maxPoise
-        }
-        if (defeated) {
-            nextStaggered = false
-            nextPoise = 0f
-        }
-
-        val banner = when {
-            defeated -> "${current.bossName}, ${current.bossTitle} has been vanquished"
-            nextStaggered && !current.isStaggered -> "POISE BROKEN — RIPOSTE WINDOW"
-            enteredPhaseTwo && !current.isPhaseTwo -> "PHASE II — WRATH AWAKENED"
-            else -> current.statusBannerText
-        }
-
-        val updated = current.copy(
-            currentHp = nextHp,
-            currentPoise = nextPoise,
-            lastDamageTaken = damage,
-            hitsTaken = current.hitsTaken + 1,
-            isPhaseTwo = enteredPhaseTwo,
-            isStaggered = nextStaggered,
-            isDefeated = defeated,
-            statusBannerText = banner
+        val previous = _bossState.value
+        val outcome = stateManager.applyDamage(
+            rawDamage = damage,
+            poiseDamage = poiseDamage,
+            isHeavyOrCounter = isHeavyOrCounter,
+            applyPatternMitigation = applyPatternMitigation
         )
+        val updated = toUiState(outcome.state)
         _bossState.value = updated
-        if (defeated && !current.isDefeated) {
+        if (outcome.defeatedNow && !previous.isDefeated) {
             _defeatEvents.tryEmit(updated)
         }
     }
 
     fun recoverPoise() {
-        val current = _bossState.value
-        if (current.isDefeated || !current.isStaggered) return
-        _bossState.value = current.copy(
-            isStaggered = false,
-            currentPoise = current.maxPoise,
-            statusBannerText = if (current.isPhaseTwo) "PHASE II — WRATH AWAKENED" else null
-        )
+        val managed = stateManager.recoverFromStagger()
+        _bossState.value = toUiState(managed)
     }
 
     /**
-     * Synchronizes [BossViewModel] with the real-time frame state produced by [CombatEngine].
+     * Synchronizes [BossViewModel] and [BossStateManager] with the real-time frame state
+     * produced by [com.example.ui.combat.CombatEngine].
      */
     fun syncFromCombatState(
         boss: BossDefinition,
@@ -134,63 +136,53 @@ class BossViewModel : ViewModel() {
         bossPoise: Float,
         bossMaxPoise: Float,
         bossAiState: BossAIState,
-        isPhaseTwo: Boolean
+        isPhaseTwo: Boolean,
+        bossPhase: BossPhase? = null,
+        bossPattern: BossCombatPattern? = null,
+        bossPatternTimer: Float? = null
     ) {
-        val current = _bossState.value
-        if (current.bossId != boss.id) {
-            activeBoss = boss
-        }
-
-        val clampedHp = bossHp.coerceIn(0f, bossMaxHp.coerceAtLeast(1f))
-        val deltaDamage = if (clampedHp < current.currentHp) current.currentHp - clampedHp else 0f
-        val defeated = clampedHp <= 0f || bossAiState == BossAIState.DEFEATED
-        val staggered = !defeated && bossAiState == BossAIState.STAGGERED
-        val phaseTwo = isPhaseTwo || (!defeated && clampedHp <= bossMaxHp * 0.5f)
-
-        val nextLastDamage = if (deltaDamage > 0f) deltaDamage else current.lastDamageTaken
-        val nextHits = if (deltaDamage > 0f) current.hitsTaken + 1 else current.hitsTaken
-        val banner = when {
-            defeated -> "${boss.name}, ${boss.title} has been vanquished"
-            staggered -> "POISE BROKEN — RIPOSTE WINDOW"
-            phaseTwo -> "PHASE II — WRATH AWAKENED"
-            else -> null
-        }
-
-        val updated = current.copy(
-            bossId = boss.id,
-            bossName = boss.name,
-            bossTitle = boss.title,
-            region = boss.region,
-            currentHp = clampedHp,
-            maxHp = bossMaxHp.coerceAtLeast(1f),
-            currentPoise = if (defeated) 0f else bossPoise.coerceIn(0f, bossMaxPoise.coerceAtLeast(1f)),
-            maxPoise = bossMaxPoise.coerceAtLeast(1f),
-            lastDamageTaken = nextLastDamage,
-            hitsTaken = nextHits,
-            isPhaseTwo = phaseTwo,
-            isStaggered = staggered,
-            isDefeated = defeated,
-            statusBannerText = banner
+        val previous = _bossState.value
+        val managed = stateManager.syncFromExternalCombat(
+            boss = boss,
+            bossHp = bossHp,
+            bossMaxHp = bossMaxHp,
+            bossPoise = bossPoise,
+            bossMaxPoise = bossMaxPoise,
+            bossAiState = bossAiState,
+            isPhaseTwo = isPhaseTwo,
+            externalPhase = bossPhase,
+            externalPattern = bossPattern,
+            externalPatternTimer = bossPatternTimer
         )
-
-        if (updated != current) {
+        val updated = toUiState(managed)
+        if (updated != previous) {
             _bossState.value = updated
-            if (defeated && !current.isDefeated) {
+            if (updated.isDefeated && !previous.isDefeated) {
                 _defeatEvents.tryEmit(updated)
             }
         }
     }
 
-    private fun stateForBoss(boss: BossDefinition): BossUiState {
+    private fun toUiState(managed: BossManagedState): BossUiState {
         return BossUiState(
-            bossId = boss.id,
-            bossName = boss.name,
-            bossTitle = boss.title,
-            region = boss.region,
-            currentHp = boss.maxHp.toFloat(),
-            maxHp = boss.maxHp.toFloat(),
-            currentPoise = boss.maxPoise.toFloat(),
-            maxPoise = boss.maxPoise.toFloat()
+            bossId = managed.bossId,
+            bossName = managed.bossName,
+            bossTitle = managed.bossTitle,
+            region = managed.region,
+            currentHp = managed.currentHp,
+            maxHp = managed.maxHp,
+            currentPoise = managed.currentPoise,
+            maxPoise = managed.maxPoise,
+            lastDamageTaken = managed.lastDamageTaken,
+            hitsTaken = managed.hitsTaken,
+            isPhaseTwo = managed.isPhaseTwo,
+            isStaggered = managed.isStaggered,
+            isDefeated = managed.isDefeated,
+            statusBannerText = managed.statusBannerText,
+            bossPhase = managed.phase,
+            bossPattern = managed.pattern,
+            patternTimerRemaining = managed.patternTimerRemaining,
+            transitionCount = managed.patternTransitionCount + managed.phaseTransitionCount
         )
     }
 }

@@ -42,7 +42,15 @@ class BossHealthComponentTest {
 
         composeRule.onNodeWithTag("boss_health_component").assertIsDisplayed()
         composeRule.onNodeWithTag("boss_hp_text").assertTextContains("850 / 850")
+        composeRule.onNodeWithTag("boss_pattern_badge").assertTextContains("AGGRESSIVE", substring = true)
         composeRule.onNodeWithTag("boss_defeat_banner").assertDoesNotExist()
+
+        // Switch boss to Defensive pattern and confirm HUD reflects tactical shift
+        composeRule.runOnIdle {
+            bossViewModel.forcePattern(com.example.ui.combat.BossCombatPattern.DEFENSIVE, "Shield Wall")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("boss_pattern_badge").assertTextContains("DEFENSIVE", substring = true)
 
         // Player lands an attack
         composeRule.runOnIdle {

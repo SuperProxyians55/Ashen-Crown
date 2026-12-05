@@ -107,6 +107,42 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidCloudSyncRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.level is int && data.level >= 1 && data.level <= 999 &&
+             data.embers is int && data.embers >= 0 && data.embers <= 100000000 &&
+             data.skillPoints is int && data.skillPoints >= 0 && data.skillPoints <= 999 &&
+             data.unlockedSkills is list && data.unlockedSkills.size() <= 30 &&
+             (data.unlockedSkills.size() == 0 || (data.unlockedSkills[0] is string && data.unlockedSkills[0].size() <= 64)) &&
+             data.activeQuestCount is int && data.activeQuestCount >= 0 && data.activeQuestCount <= 30 &&
+             data.activeQuestStates is list && data.activeQuestStates.size() <= 30 &&
+             (data.activeQuestStates.size() == 0 || (
+               data.activeQuestStates[0] is map &&
+               data.activeQuestStates[0].keys().hasAll([
+                 'questId', 'title', 'objectiveType', 'status', 'progressValue', 'requiredValue'
+               ]) &&
+               data.activeQuestStates[0].keys().hasOnly([
+                 'questId', 'title', 'objectiveType', 'status', 'progressValue', 'requiredValue'
+               ]) &&
+               data.activeQuestStates[0].questId is string &&
+               data.activeQuestStates[0].questId.size() >= 1 &&
+               data.activeQuestStates[0].questId.size() <= 128 &&
+               data.activeQuestStates[0].title is string &&
+               data.activeQuestStates[0].title.size() >= 1 &&
+               data.activeQuestStates[0].title.size() <= 80 &&
+               data.activeQuestStates[0].objectiveType in ['SLAY_BOSS', 'FETCH_ITEM', 'COMBO_MASTERY', 'IRON_PARRY'] &&
+               data.activeQuestStates[0].status in ['AVAILABLE', 'ACTIVE', 'COMPLETED'] &&
+               data.activeQuestStates[0].progressValue is int &&
+               data.activeQuestStates[0].progressValue >= 0 &&
+               data.activeQuestStates[0].progressValue <= 50 &&
+               data.activeQuestStates[0].requiredValue is int &&
+               data.activeQuestStates[0].requiredValue >= 1 &&
+               data.activeQuestStates[0].requiredValue <= 50
+             )) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       allow get, list: if isOwner(userId);
 
@@ -144,6 +180,12 @@ service cloud.firestore {
                          // Action: Boss Combat / Quest / Economy reward outcome
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'level', 'embers', 'skillPoints', 'defeatedBosses', 'bestCombo', 'totalBossKills', 'updatedAt'
+                         ]) ||
+                         // Action: Cloud progression sync (skill points, unlocked skills, stats)
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'level', 'embers', 'skillPoints', 'weaponLevel', 'armorLevel',
+                           'maxHealthBonus', 'maxStaminaBonus', 'unlockedSkills',
+                           'defeatedBosses', 'bestCombo', 'totalBossKills', 'updatedAt'
                          ]) ||
                          // Action: Market trade Embers balance
                          incoming().diff(existing()).affectedKeys().hasOnly([
@@ -212,6 +254,35 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /cloud_sync/{slotId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(slotId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(slotId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'level', 'embers', 'skillPoints', 'unlockedSkills',
+                           'activeQuestCount', 'activeQuestStates', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'level', 'embers', 'skillPoints', 'unlockedSkills',
+                           'activeQuestCount', 'activeQuestStates', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudSyncRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(slotId) &&
+                         isValidCloudSyncRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'level', 'embers', 'skillPoints', 'unlockedSkills',
+                           'activeQuestCount', 'activeQuestStates', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(slotId);
       }
     }
 

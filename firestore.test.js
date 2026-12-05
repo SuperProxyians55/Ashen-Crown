@@ -324,3 +324,121 @@ test("CoopBeacons: open query vs unfiltered rejection, ally join, and completion
     })
   );
 });
+
+test("CloudSync subcollection and batch profile sync: owner save/load succeeds; cross-user, ghost fields, and invalid bounds fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  // Create user profile first
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfilePayload(ALICE_UID, created))
+  );
+
+  // Cloud progression sync update across skill points, unlocked skills, and combat stats
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      level: 4,
+      embers: 420,
+      skillPoints: 3,
+      weaponLevel: 2,
+      armorLevel: 1,
+      maxHealthBonus: 50,
+      maxStaminaBonus: 25,
+      unlockedSkills: ["iron_vitality", "cinder_edge"],
+      defeatedBosses: ["vaelor_warden"],
+      bestCombo: 5,
+      totalBossKills: 1,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  const syncRef = aliceDb.collection("users").doc(ALICE_UID).collection("cloud_sync").doc("primary");
+  await assertSucceeds(
+    syncRef.set({
+      userId: ALICE_UID,
+      level: 4,
+      embers: 420,
+      skillPoints: 3,
+      unlockedSkills: ["iron_vitality", "cinder_edge"],
+      activeQuestCount: 1,
+      activeQuestStates: [
+        {
+          questId: "q_1",
+          title: "Hunt Vaelor under Ashfall",
+          objectiveType: "SLAY_BOSS",
+          status: "ACTIVE",
+          progressValue: 0,
+          requiredValue: 1,
+        },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Partial update of checkpoint
+  await assertSucceeds(
+    syncRef.update({
+      level: 5,
+      embers: 600,
+      skillPoints: 4,
+      unlockedSkills: ["iron_vitality", "cinder_edge", "mist_lungs"],
+      activeQuestCount: 1,
+      activeQuestStates: [
+        {
+          questId: "q_1",
+          title: "Hunt Vaelor under Ashfall",
+          objectiveType: "SLAY_BOSS",
+          status: "COMPLETED",
+          progressValue: 1,
+          requiredValue: 1,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner read & list succeed
+  await assertSucceeds(syncRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("cloud_sync").get());
+
+  // Cross-user read/write denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cloud_sync").doc("primary").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cloud_sync").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("cloud_sync").doc("primary").update({
+      skillPoints: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject immutable createdAt tamper or ghost field
+  await assertFails(
+    syncRef.update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    syncRef.update({
+      skillPoints: 5,
+      ghostAdmin: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject invalid future timestamp and out-of-bounds skillPoints
+  await assertFails(
+    syncRef.update({
+      skillPoints: 5,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertFails(
+    syncRef.update({
+      skillPoints: 5000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

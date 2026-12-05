@@ -31,6 +31,7 @@ import com.example.ui.screens.MainScaffold
 import com.example.ui.theme.AshenCrownTheme
 import com.example.ui.viewmodel.BossViewModel
 import com.example.ui.viewmodel.GameViewModel
+import com.example.ui.viewmodel.SkillTreeViewModel
 import com.example.ui.viewmodel.StaminaViewModel
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -88,6 +89,7 @@ fun AppNavigation(
                 )
                 val staminaViewModel: StaminaViewModel = viewModel(key = "stamina_$uid")
                 val bossViewModel: BossViewModel = viewModel(key = "boss_$uid")
+                val skillTreeViewModel: SkillTreeViewModel = viewModel(key = "skills_$uid")
                 val weatherState by gameViewModel.weatherManager.weatherState.collectAsStateWithLifecycle()
                 val soundManager = remember(context) { SoundManager(context.applicationContext) }
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,6 +112,7 @@ fun AppNavigation(
                         viewModel = gameViewModel,
                         staminaViewModel = staminaViewModel,
                         bossViewModel = bossViewModel,
+                        skillTreeViewModel = skillTreeViewModel,
                         soundManager = soundManager,
                         onSignOut = {
                             soundManager.stopAmbient()

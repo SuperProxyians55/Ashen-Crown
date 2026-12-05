@@ -115,6 +115,10 @@ data class CombatState(
     val bossAttackIndex: Int = 0,
     val bossHitApplied: Boolean = false,
     val bossPhaseTwo: Boolean = false,
+    val bossPhase: BossPhase = BossPhase.PHASE_ONE,
+    val bossPattern: BossCombatPattern = BossCombatPattern.AGGRESSIVE,
+    val bossPatternTimer: Float = BossCombatPattern.AGGRESSIVE.baseDurationSeconds,
+    val bossHitsInPattern: Int = 0,
     val phantomActive: Boolean = false,
     val phantomX: Float = 180f,
     val phantomCooldown: Float = 2.2f,
@@ -226,7 +230,7 @@ object CombatEngine {
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "EXHAUSTED", false, isPlayerHit = true)
         }
-        val iFrameDur = if ("mist_phantom" in profile.unlockedSkills) 0.42f else 0.29f
+        val iFrameDur = profile.passiveBonuses().dodgeIFrameSeconds
         val dir = if (abs(state.moveInput) > 0.1f) (if (state.moveInput > 0f) 1f else -1f) else -state.playerFacing
         return state.copy(
             playerStamina = state.playerStamina - cost,
@@ -246,7 +250,7 @@ object CombatEngine {
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "EXHAUSTED", false, isPlayerHit = true)
         }
-        val iFrameDur = if ("mist_phantom" in profile.unlockedSkills) 0.65f else 0.52f
+        val iFrameDur = profile.passiveBonuses().dashIFrameSeconds
         val dir = if (abs(state.moveInput) > 0.1f) (if (state.moveInput > 0f) 1f else -1f) else -state.playerFacing
         return state.copy(
             playerStamina = state.playerStamina - cost,
@@ -262,7 +266,7 @@ object CombatEngine {
     fun triggerHeal(state: CombatState, profile: UserProfile): CombatState {
         if (state.combatEnded || state.flaskCharges <= 0) return state
         if (state.actionState != PlayerActionState.IDLE && state.actionState != PlayerActionState.GUARDING) return state
-        val healBonus = if ("mist_vial" in profile.unlockedSkills) 1.25f else 1.0f
+        val healBonus = profile.passiveBonuses().flaskHealMultiplier
         val healAmt = (state.playerMaxHp * 0.42f * healBonus)
         val newHp = min(state.playerMaxHp, state.playerHp + healAmt)
         val updated = state.copy(
@@ -282,7 +286,7 @@ object CombatEngine {
         if (state.playerStamina < cost) {
             return addFloatingText(state, state.playerX, 0.52f, "NO STAMINA", false, isPlayerHit = true)
         }
-        val activeWindow = if ("iron_riposte" in profile.unlockedSkills) 0.28f else 0.22f
+        val activeWindow = profile.passiveBonuses().parryWindowSeconds
         return state.copy(
             playerStamina = state.playerStamina - cost,
             staminaRegenDelay = CombatActionType.PARRY.regenDelaySeconds,
@@ -385,12 +389,46 @@ object CombatEngine {
             val regenDelay = max(0f, s.staminaRegenDelay - dt)
             var stamina = s.playerStamina
             if (regenDelay <= 0f && s.actionState != PlayerActionState.LIGHT_ATTACK && s.actionState != PlayerActionState.HEAVY_ATTACK) {
-                val skillMult = if ("mist_lungs" in profile.unlockedSkills) 1.18f else 1.0f
+                val skillMult = profile.passiveBonuses().staminaRegenMultiplier
                 val guardMult = if (s.actionState == PlayerActionState.GUARDING) 0.35f else 1.0f
                 val regenRate = 32f * weather.staminaRegenMult * skillMult * guardMult
                 stamina = min(s.playerMaxStamina, stamina + regenRate * dt)
             }
             s = s.copy(staminaRegenDelay = regenDelay, playerStamina = stamina)
+        }
+
+        // Update Boss Pattern timers & defensive poise recovery
+        if (s.bossState != BossAIState.STAGGERED && s.bossState != BossAIState.DEFEATED) {
+            val nextPatternTimer = s.bossPatternTimer - dt
+            val recoveredPoise = if (s.bossPattern == BossCombatPattern.DEFENSIVE) {
+                min(s.bossMaxPoise, s.bossPoise + BossStateManager.DEFENSIVE_POISE_REGEN_PER_SEC * dt)
+            } else {
+                s.bossPoise
+            }
+            if (nextPatternTimer <= 0f) {
+                val nextPattern = if (s.bossPattern.isAggressive) {
+                    BossCombatPattern.DEFENSIVE
+                } else {
+                    BossStateManager.aggressivePatternFor(s.bossPhase)
+                }
+                val nextDur = BossStateManager.durationFor(nextPattern, s.bossPhase)
+                s = s.copy(
+                    bossPoise = recoveredPoise,
+                    bossPattern = nextPattern,
+                    bossPatternTimer = nextDur,
+                    bossHitsInPattern = 0
+                )
+                val shiftLabel = if (nextPattern == BossCombatPattern.DEFENSIVE) {
+                    "DEFENSIVE BASTION!"
+                } else if (s.bossPhase.phaseNumber >= 2) {
+                    "ENRAGED ASSAULT!"
+                } else {
+                    "AGGRESSIVE ASSAULT!"
+                }
+                s = addFloatingText(s, s.bossX, 0.28f, shiftLabel, false, isPlayerHit = false, type = CombatTextType.STATUS)
+            } else {
+                s = s.copy(bossPoise = recoveredPoise, bossPatternTimer = nextPatternTimer)
+            }
         }
 
         // Player movement & action state progression
@@ -428,7 +466,14 @@ object CombatEngine {
                             isCounterAttack = isCounterAttack
                         )
                         val isCrit = dmgResult.isCritical
-                        val finalDmg = dmgResult.finalDamage
+                        val bossWasDefending = s.bossPattern == BossCombatPattern.DEFENSIVE && s.bossState != BossAIState.STAGGERED
+                        val guardBrokenByHit = bossWasDefending && (isHeavy || isCounterAttack)
+                        val patternMitigation = if (bossWasDefending && !guardBrokenByHit) {
+                            BossCombatPattern.DEFENSIVE.damageTakenMultiplier
+                        } else {
+                            1.0f
+                        }
+                        val finalDmg = (dmgResult.finalDamage * patternMitigation).coerceAtLeast(1f)
                         val poiseDmg = dmgResult.poiseDamage
                         val newBossHp = max(0f, s.bossHp - finalDmg)
                         var newBossPoise = max(0f, s.bossPoise - poiseDmg)
@@ -444,11 +489,31 @@ object CombatEngine {
                             s = addFloatingText(s, s.bossX, 0.32f, "STAGGERED!", true, isPlayerHit = false, type = CombatTextType.STATUS)
                         }
 
+                        val nextHitsInPattern = s.bossHitsInPattern + 1
+                        var nextBossPattern = s.bossPattern
+                        var nextPatternTimer = s.bossPatternTimer
+                        var resetHitsInPattern = nextHitsInPattern
+                        if (nextBossState == BossAIState.STAGGERED) {
+                            nextBossPattern = BossCombatPattern.STAGGERED
+                            nextPatternTimer = 2.4f
+                            resetHitsInPattern = 0
+                        } else if (guardBrokenByHit) {
+                            nextBossPattern = BossStateManager.aggressivePatternFor(s.bossPhase)
+                            nextPatternTimer = BossStateManager.durationFor(nextBossPattern, s.bossPhase)
+                            resetHitsInPattern = 0
+                            s = addFloatingText(s, s.bossX, 0.28f, "GUARD SHATTER!", true, isPlayerHit = false, type = CombatTextType.STATUS)
+                        } else if (s.bossPattern.isAggressive && nextHitsInPattern >= BossStateManager.BURST_DEFENSE_HIT_THRESHOLD && newBossHp > 0f) {
+                            nextBossPattern = BossCombatPattern.DEFENSIVE
+                            nextPatternTimer = BossStateManager.durationFor(BossCombatPattern.DEFENSIVE, s.bossPhase)
+                            resetHitsInPattern = 0
+                            s = addFloatingText(s, s.bossX, 0.28f, "DEFENSIVE STANCE!", false, isPlayerHit = false, type = CombatTextType.STATUS)
+                        }
+
                         val nextConsecutiveHits = s.consecutiveHits + 1
                         val nextCombo = if (externalCombo) {
                             s.comboMultiplier
                         } else {
-                            val comboStep = if ("cinder_frenzy" in profile.unlockedSkills) 0.35f else 0.25f
+                            val comboStep = profile.passiveBonuses().comboStepPerHit
                             val counterBoost = if (isCounterAttack) 0.25f else 0f
                             min(5.0f, 1.0f + nextConsecutiveHits * comboStep + counterBoost)
                         }
@@ -460,6 +525,9 @@ object CombatEngine {
                             bossPoise = newBossPoise,
                             bossState = nextBossState,
                             bossTimer = nextBossTimer,
+                            bossPattern = nextBossPattern,
+                            bossPatternTimer = nextPatternTimer,
+                            bossHitsInPattern = resetHitsInPattern,
                             staggersLanded = staggers,
                             consecutiveHits = nextConsecutiveHits,
                             successfulHitCounter = s.successfulHitCounter + 1,
@@ -474,6 +542,7 @@ object CombatEngine {
                             screenShake = if (isCounterAttack) 18f else if (isCrit) 14f else 5f
                         )
                         val hitText = when {
+                            bossWasDefending && !guardBrokenByHit -> "GUARDED ${finalDmg.toInt()}"
                             isCounterAttack -> "COUNTER CRIT! ${finalDmg.toInt()}"
                             isCrit -> "CRIT! ${finalDmg.toInt()}"
                             else -> "${finalDmg.toInt()}"
@@ -483,9 +552,13 @@ object CombatEngine {
                             x = s.bossX + (Random.nextFloat() - 0.5f) * 35f,
                             yNorm = 0.38f,
                             text = hitText,
-                            isCritical = isCrit,
+                            isCritical = isCrit && !(bossWasDefending && !guardBrokenByHit),
                             isPlayerHit = false,
-                            type = if (isCrit) CombatTextType.CRITICAL_HIT else CombatTextType.DAMAGE
+                            type = when {
+                                bossWasDefending && !guardBrokenByHit -> CombatTextType.BLOCKED
+                                isCrit -> CombatTextType.CRITICAL_HIT
+                                else -> CombatTextType.DAMAGE
+                            }
                         )
                     } else {
                         s = s.copy(attackDidConnect = true)
@@ -517,10 +590,22 @@ object CombatEngine {
             )
         }
 
-        // Phase 2 transition check
-        if (!s.bossPhaseTwo && s.bossHp <= s.bossMaxHp * 0.5f) {
-            s = s.copy(bossPhaseTwo = true, screenShake = 16f)
-            s = addFloatingText(s, s.bossX, 0.25f, "PHASE II: ENRAGED!", true, isPlayerHit = true)
+        // Multi-phase escalation checks (Phase II <= 50% HP, Phase III <= 25% HP)
+        val hpFraction = if (s.bossMaxHp > 0f) (s.bossHp / s.bossMaxHp).coerceIn(0f, 1f) else 0f
+        val targetPhase = BossPhase.forHealthProgress(hpFraction, s.bossPhase)
+        if (targetPhase.phaseNumber > s.bossPhase.phaseNumber) {
+            val enragedPattern = BossStateManager.aggressivePatternFor(targetPhase)
+            val enragedDuration = BossStateManager.durationFor(enragedPattern, targetPhase)
+            s = s.copy(
+                bossPhase = targetPhase,
+                bossPhaseTwo = targetPhase.phaseNumber >= 2,
+                bossPattern = if (s.bossState == BossAIState.STAGGERED) s.bossPattern else enragedPattern,
+                bossPatternTimer = if (s.bossState == BossAIState.STAGGERED) s.bossPatternTimer else enragedDuration,
+                bossHitsInPattern = 0,
+                screenShake = 16f
+            )
+            val phaseText = if (targetPhase == BossPhase.PHASE_THREE) "PHASE III: FINAL FRENZY!" else "PHASE II: ENRAGED!"
+            s = addFloatingText(s, s.bossX, 0.25f, phaseText, true, isPlayerHit = true)
         }
 
         // Phantom Co-op Ally AI
@@ -541,24 +626,30 @@ object CombatEngine {
             s = s.copy(phantomX = phX.coerceIn(70f, s.arenaWidth - 70f), phantomCooldown = phCd)
         }
 
-        // Boss AI state machine
-        val phaseSpeed = if (s.bossPhaseTwo) 1.24f else 1.0f
-        val aiSpeed = boss.attackSpeedFactor * phaseSpeed
+        // Boss AI state machine driven by BossPhase and BossCombatPattern
+        val patternSpeed = if (s.bossPattern == BossCombatPattern.STAGGERED) 1.0f else s.bossPattern.speedFactor
+        val aiSpeed = boss.attackSpeedFactor * s.bossPhase.speedMultiplier * patternSpeed
         var bX = s.bossX
         var bState = s.bossState
         var bTimer = s.bossTimer - dt
         var bHitApplied = s.bossHitApplied
         var bAtkIdx = s.bossAttackIndex
+        var bPattern = s.bossPattern
+        var bPatternTimer = s.bossPatternTimer
         val bFacing = if (s.playerX >= bX) 1f else -1f
 
         when (bState) {
             BossAIState.APPROACH -> {
                 val dist = abs(s.playerX - bX)
-                if (dist > 125f) {
+                val desiredRange = bPattern.preferredRangePx
+                if (bPattern == BossCombatPattern.DEFENSIVE && dist < desiredRange - 45f) {
+                    // Tactical defensive spacing backward while maintaining guard
+                    bX -= bFacing * 115f * dt
+                } else if (dist > desiredRange) {
                     bX += bFacing * 175f * aiSpeed * dt
                 } else {
                     bState = BossAIState.WINDUP
-                    bTimer = (0.78f / aiSpeed).coerceAtLeast(0.42f)
+                    bTimer = ((0.78f * bPattern.windupFactor) / aiSpeed).coerceAtLeast(0.36f)
                     bHitApplied = false
                     bAtkIdx = (bAtkIdx + 1) % 3
                 }
@@ -580,9 +671,10 @@ object CombatEngine {
                             s = addFloatingText(s, s.playerX, 0.42f, evLabel, true, isPlayerHit = false)
                         } else if (s.parryWindowTimer > 0f) {
                             // Perfect Timed Parry -> Unique deflect animation + opens Critical Counter-Attack window!
-                            val poiseShock = if ("iron_riposte" in profile.unlockedSkills) 75f else 55f
+                            val passives = profile.passiveBonuses()
+                            val poiseShock = passives.parryPoiseShock
                             val nextPoise = max(0f, s.bossPoise - poiseShock)
-                            val counterDur = if ("iron_riposte" in profile.unlockedSkills) 2.8f else 2.2f
+                            val counterDur = passives.counterWindowSeconds
                             val nextStamina = if (externalStamina) s.playerStamina else min(s.playerMaxStamina, s.playerStamina + 18f)
                             s = s.copy(
                                 actionState = PlayerActionState.PARRY_DEFLECT,
@@ -602,6 +694,8 @@ object CombatEngine {
                             if (nextPoise <= 0f) {
                                 bState = BossAIState.STAGGERED
                                 bTimer = 2.6f
+                                bPattern = BossCombatPattern.STAGGERED
+                                bPatternTimer = 2.6f
                                 s = s.copy(bossPoise = s.bossMaxPoise, staggersLanded = s.staggersLanded + 1)
                                 s = addFloatingText(s, bX, 0.28f, "RIPOSTE READY!", false, isPlayerHit = false, type = CombatTextType.STATUS)
                             } else {
@@ -610,12 +704,14 @@ object CombatEngine {
                                 s = s.copy(bossPoise = nextPoise)
                             }
                         } else {
-                            val rawDmg = boss.baseDamage * (if (s.bossPhaseTwo) 1.25f else 1.0f) * (if (bAtkIdx == 2) 1.3f else 1.0f)
+                            val patternDmgFactor = if (bPattern == BossCombatPattern.STAGGERED) 1.0f else bPattern.damageFactor
+                            val rawDmg = boss.baseDamage * s.bossPhase.damageMultiplier * patternDmgFactor * (if (bAtkIdx == 2) 1.3f else 1.0f)
                             val hadComboStreak = s.consecutiveHits > 0 || s.comboMultiplier > 1.0f
                             if (s.actionState == PlayerActionState.GUARDING && s.playerStamina > 0.5f) {
-                                val blockRatio = if ("iron_bastion" in profile.unlockedSkills) 0.90f else 0.78f
+                                val passives = profile.passiveBonuses()
+                                val blockRatio = passives.guardDamageAbsorption
                                 val chip = rawDmg * (1f - blockRatio)
-                                val stamCost = if ("iron_bastion" in profile.unlockedSkills) 14f else 22f
+                                val stamCost = passives.guardBlockEngineStaminaCost
                                 val remainingStam = max(0f, s.playerStamina - stamCost)
                                 val guardBroken = remainingStam <= 0.5f
                                 s = s.copy(
@@ -676,6 +772,8 @@ object CombatEngine {
                 if (bTimer <= 0f) {
                     bState = BossAIState.APPROACH
                     bTimer = 0.4f
+                    bPattern = BossStateManager.aggressivePatternFor(s.bossPhase)
+                    bPatternTimer = BossStateManager.durationFor(bPattern, s.bossPhase)
                 }
             }
             BossAIState.DEFEATED -> Unit
@@ -688,7 +786,9 @@ object CombatEngine {
             bossState = bState,
             bossTimer = bTimer,
             bossHitApplied = bHitApplied,
-            bossAttackIndex = bAtkIdx
+            bossAttackIndex = bAtkIdx,
+            bossPattern = bPattern,
+            bossPatternTimer = bPatternTimer
         )
 
         if (s.playerHp <= 0f) {

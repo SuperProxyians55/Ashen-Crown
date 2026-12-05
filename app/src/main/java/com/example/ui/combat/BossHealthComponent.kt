@@ -45,10 +45,12 @@ import com.example.ui.theme.BrightEmber
 import com.example.ui.theme.CharcoalBorder
 import com.example.ui.theme.CrimsonBlood
 import com.example.ui.theme.IronSurface
+import com.example.ui.theme.MistCyan
 import com.example.ui.theme.MutedParchment
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PoiseAmber
 import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.StormIndigo
 import com.example.ui.theme.TarnishedGold
 import com.example.ui.viewmodel.BossUiState
 import com.example.ui.viewmodel.BossViewModel
@@ -144,6 +146,29 @@ fun BossHealthDisplay(
                             else -> MutedParchment
                         }
                     )
+                    if (!state.isDefeated) {
+                        val patternColor = when {
+                            state.isStaggered -> PoiseAmber
+                            state.isDefensivePattern -> MistCyan
+                            state.bossPattern == BossCombatPattern.ENRAGED_ASSAULT -> BrightEmber
+                            else -> CrimsonBlood
+                        }
+                        Surface(
+                            color = patternColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .border(1.dp, patternColor.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                        ) {
+                            Text(
+                                text = state.bossPattern.displayName.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = patternColor,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("boss_pattern_badge")
+                            )
+                        }
+                    }
                     if (state.lastDamageTaken > 0f && !state.isDefeated) {
                         Text(
                             text = "-${state.lastDamageTaken.toInt()} DMG",

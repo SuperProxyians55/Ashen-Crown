@@ -231,7 +231,8 @@ class CombatManager(
 
         bossViewModel.applyPlayerAttack(
             damage = damageResult.finalDamage,
-            poiseDamage = damageResult.poiseDamage
+            poiseDamage = damageResult.poiseDamage,
+            isHeavyOrCounter = action == CombatActionType.HEAVY_ATTACK || isCounterAttack
         )
         val bossAfter = bossViewModel.bossState.value
         val nextPhase = when {
@@ -332,6 +333,7 @@ class CombatManager(
 
     fun tick(deltaSeconds: Float) {
         staminaViewModel.tick(deltaSeconds)
+        bossViewModel.tickBossBehavior(deltaSeconds)
         syncSnapshot()
     }
 
@@ -367,21 +369,14 @@ class CombatManager(
             isCounterAttack: Boolean = false
         ): AttackDamageResult {
             val isHeavy = action == CombatActionType.HEAVY_ATTACK
+            val passives = profile.passiveBonuses()
             val baseAtk = profile.effectiveAttackPower().toFloat()
             val weapon = profile.weaponEnum()
             val weaponFactor = if (isHeavy) weapon.heavyDamageFactor else weapon.lightDamageFactor
             val effectiveCombo = comboMultiplier.coerceAtLeast(1.0f)
-            val staggerFactor = if (isTargetStaggered) {
-                if ("cinder_execution" in profile.unlockedSkills) 1.95f else 1.55f
-            } else {
-                1.0f
-            }
+            val staggerFactor = if (isTargetStaggered) passives.staggeredDamageFactor else 1.0f
             val weatherFactor = if (isHeavy && weather == WeatherType.THUNDERSTORM) 1.18f else weather.damageMult
-            val counterFactor = if (isCounterAttack) {
-                if ("iron_riposte" in profile.unlockedSkills) 2.45f else 2.15f
-            } else {
-                1.0f
-            }
+            val counterFactor = if (isCounterAttack) passives.counterDamageFactor else 1.0f
             val isComboCrit = effectiveCombo >= 1.75f
             val isCrit = isCounterAttack || isHeavy || isTargetStaggered || isComboCrit
             val critMultiplier = if (isCrit) 1.35f else 1.0f

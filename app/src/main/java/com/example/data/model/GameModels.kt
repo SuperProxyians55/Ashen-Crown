@@ -98,6 +98,86 @@ enum class SkillBranch(val title: String, val subtitle: String) {
     MIST("Path of Mist", "Stamina Flow, i-Frames & Vials")
 }
 
+enum class SkillNodeStatus(val label: String) {
+    UNLOCKED("UNLOCKED"),
+    AVAILABLE("AVAILABLE"),
+    LOCKED("LOCKED")
+}
+
+data class PassiveAbilityBonuses(
+    val flatHealthBonus: Int = 0,
+    val flatStaminaBonus: Int = 0,
+    val flatPoiseBonus: Int = 0,
+    val attackPowerPercentBonus: Float = 0f,
+    val staminaRegenPercentBonus: Float = 0f,
+    val guardAbsorptionBonus: Float = 0f,
+    val guardStaminaCostReduction: Float = 0f,
+    val parryPoiseShockBonus: Float = 0f,
+    val parryWindowBonusSeconds: Float = 0f,
+    val counterWindowBonusSeconds: Float = 0f,
+    val counterDamageBonus: Float = 0f,
+    val comboStepBonus: Float = 0f,
+    val staggeredDamageBonus: Float = 0f,
+    val dodgeIFrameBonusSeconds: Float = 0f,
+    val extraFlaskCharges: Int = 0,
+    val flaskHealPercentBonus: Float = 0f,
+    val comboFrenzyEnabled: Boolean = false
+) {
+    val attackMultiplier: Float get() = 1.0f + attackPowerPercentBonus
+    val staminaRegenMultiplier: Float get() = 1.0f + staminaRegenPercentBonus
+    val guardDamageAbsorption: Float get() = (0.78f + guardAbsorptionBonus).coerceIn(0f, 0.98f)
+    val guardStaminaCostFactor: Float get() = (1.0f - guardStaminaCostReduction).coerceAtLeast(0.25f)
+    val guardBlockEngineStaminaCost: Float get() = if (guardStaminaCostReduction > 0f) 14f else 22f
+    val parryPoiseShock: Float get() = 55f + parryPoiseShockBonus
+    val parryWindowSeconds: Float get() = 0.22f + parryWindowBonusSeconds
+    val counterWindowSeconds: Float get() = 2.2f + counterWindowBonusSeconds
+    val counterDamageFactor: Float get() = 2.15f + counterDamageBonus
+    val comboStepPerHit: Float get() = 0.25f + comboStepBonus
+    val staggeredDamageFactor: Float get() = 1.55f + staggeredDamageBonus
+    val dodgeIFrameSeconds: Float get() = 0.29f + dodgeIFrameBonusSeconds
+    val dashIFrameSeconds: Float get() = 0.52f + dodgeIFrameBonusSeconds
+    val totalFlaskCharges: Int get() = 3 + extraFlaskCharges
+    val flaskHealMultiplier: Float get() = 1.0f + flaskHealPercentBonus
+
+    operator fun plus(other: PassiveAbilityBonuses): PassiveAbilityBonuses = PassiveAbilityBonuses(
+        flatHealthBonus = flatHealthBonus + other.flatHealthBonus,
+        flatStaminaBonus = flatStaminaBonus + other.flatStaminaBonus,
+        flatPoiseBonus = flatPoiseBonus + other.flatPoiseBonus,
+        attackPowerPercentBonus = attackPowerPercentBonus + other.attackPowerPercentBonus,
+        staminaRegenPercentBonus = staminaRegenPercentBonus + other.staminaRegenPercentBonus,
+        guardAbsorptionBonus = guardAbsorptionBonus + other.guardAbsorptionBonus,
+        guardStaminaCostReduction = guardStaminaCostReduction + other.guardStaminaCostReduction,
+        parryPoiseShockBonus = parryPoiseShockBonus + other.parryPoiseShockBonus,
+        parryWindowBonusSeconds = parryWindowBonusSeconds + other.parryWindowBonusSeconds,
+        counterWindowBonusSeconds = counterWindowBonusSeconds + other.counterWindowBonusSeconds,
+        counterDamageBonus = counterDamageBonus + other.counterDamageBonus,
+        comboStepBonus = comboStepBonus + other.comboStepBonus,
+        staggeredDamageBonus = staggeredDamageBonus + other.staggeredDamageBonus,
+        dodgeIFrameBonusSeconds = dodgeIFrameBonusSeconds + other.dodgeIFrameBonusSeconds,
+        extraFlaskCharges = extraFlaskCharges + other.extraFlaskCharges,
+        flaskHealPercentBonus = flaskHealPercentBonus + other.flaskHealPercentBonus,
+        comboFrenzyEnabled = comboFrenzyEnabled || other.comboFrenzyEnabled
+    )
+
+    fun activeBonusLabels(): List<String> {
+        val labels = mutableListOf<String>()
+        if (flatHealthBonus > 0) labels += "+$flatHealthBonus Max HP"
+        if (flatPoiseBonus > 0) labels += "+$flatPoiseBonus Poise"
+        if (flatStaminaBonus > 0) labels += "+$flatStaminaBonus Max Stamina"
+        if (attackPowerPercentBonus > 0f) labels += "+${kotlin.math.round(attackPowerPercentBonus * 100f).toInt()}% Attack Power"
+        if (staminaRegenPercentBonus > 0f) labels += "+${kotlin.math.round(staminaRegenPercentBonus * 100f).toInt()}% Stamina Regen"
+        if (guardAbsorptionBonus > 0f) labels += "${kotlin.math.round(guardDamageAbsorption * 100f).toInt()}% Guard Absorb"
+        if (parryPoiseShockBonus > 0f) labels += "+${parryPoiseShockBonus.toInt()} Parry Shock"
+        if (counterDamageBonus > 0f) labels += "+${kotlin.math.round(counterDamageBonus * 100f).toInt()}% Riposte"
+        if (comboFrenzyEnabled) labels += "Frenzy Combo (+0.35x/hit)"
+        if (staggeredDamageBonus > 0f) labels += "+${kotlin.math.round(staggeredDamageBonus * 100f).toInt()}% Staggered Dmg"
+        if (dodgeIFrameBonusSeconds > 0f) labels += "+${kotlin.math.round(dodgeIFrameBonusSeconds * 1000f).toInt()}ms i-Frames"
+        if (extraFlaskCharges > 0) labels += "+$extraFlaskCharges Crimson Vial"
+        if (flaskHealPercentBonus > 0f) labels += "+${kotlin.math.round(flaskHealPercentBonus * 100f).toInt()}% Vial Heal"
+        return labels
+    }
+}
+
 data class SkillNode(
     val id: String,
     val name: String,
@@ -105,7 +185,10 @@ data class SkillNode(
     val tier: Int,
     val prerequisiteId: String?,
     val description: String,
-    val costPoints: Int = 1
+    val costPoints: Int = 1,
+    val passiveSummary: String = description,
+    val passiveBonuses: PassiveAbilityBonuses = PassiveAbilityBonuses(),
+    val isKeystone: Boolean = tier >= 3
 )
 
 data class BossDefinition(
@@ -188,17 +271,106 @@ object GameCatalog {
 
     val skills: List<SkillNode> = listOf(
         // Iron Branch
-        SkillNode("iron_vitality", "Ironblood Vessel", SkillBranch.IRON, 1, null, "+50 Max Health & +10 Poise"),
-        SkillNode("iron_bastion", "Bastion Stance", SkillBranch.IRON, 2, "iron_vitality", "Guard absorbs 90% damage & costs less stamina"),
-        SkillNode("iron_riposte", "Sovereign Parry", SkillBranch.IRON, 3, "iron_bastion", "Parry deals 2x Poise shock & +35% Riposte damage"),
+        SkillNode(
+            id = "iron_vitality",
+            name = "Ironblood Vessel",
+            branch = SkillBranch.IRON,
+            tier = 1,
+            prerequisiteId = null,
+            description = "+50 Max Health & +10 Poise",
+            passiveSummary = "+50 Max HP, +10 Poise",
+            passiveBonuses = PassiveAbilityBonuses(flatHealthBonus = 50, flatPoiseBonus = 10)
+        ),
+        SkillNode(
+            id = "iron_bastion",
+            name = "Bastion Stance",
+            branch = SkillBranch.IRON,
+            tier = 2,
+            prerequisiteId = "iron_vitality",
+            description = "Guard absorbs 90% damage & costs less stamina",
+            passiveSummary = "90% Guard Absorb, -36% Guard Stamina",
+            passiveBonuses = PassiveAbilityBonuses(guardAbsorptionBonus = 0.12f, guardStaminaCostReduction = 0.36f)
+        ),
+        SkillNode(
+            id = "iron_riposte",
+            name = "Sovereign Parry",
+            branch = SkillBranch.IRON,
+            tier = 3,
+            prerequisiteId = "iron_bastion",
+            description = "Parry deals 2x Poise shock & +35% Riposte damage",
+            passiveSummary = "+20 Parry Shock, +60ms Window, +30% Riposte",
+            passiveBonuses = PassiveAbilityBonuses(
+                parryPoiseShockBonus = 20f,
+                parryWindowBonusSeconds = 0.06f,
+                counterWindowBonusSeconds = 0.6f,
+                counterDamageBonus = 0.30f
+            ),
+            isKeystone = true
+        ),
         // Cinder Branch
-        SkillNode("cinder_edge", "Kindled Edge", SkillBranch.CINDER, 1, null, "+12% Base Attack Power"),
-        SkillNode("cinder_frenzy", "Relentless Chain", SkillBranch.CINDER, 2, "cinder_edge", "Combo Multiplier grows +0.35x per hit (cap 5.0x)"),
-        SkillNode("cinder_execution", "Ashen Executioner", SkillBranch.CINDER, 3, "cinder_frenzy", "Heavy attacks deal +30% bonus damage to staggered bosses"),
+        SkillNode(
+            id = "cinder_edge",
+            name = "Kindled Edge",
+            branch = SkillBranch.CINDER,
+            tier = 1,
+            prerequisiteId = null,
+            description = "+12% Base Attack Power",
+            passiveSummary = "+12% Attack Power",
+            passiveBonuses = PassiveAbilityBonuses(attackPowerPercentBonus = 0.12f)
+        ),
+        SkillNode(
+            id = "cinder_frenzy",
+            name = "Relentless Chain",
+            branch = SkillBranch.CINDER,
+            tier = 2,
+            prerequisiteId = "cinder_edge",
+            description = "Combo Multiplier grows +0.35x per hit (cap 5.0x)",
+            passiveSummary = "Frenzy Combo (+0.35x/hit up to 5.0x)",
+            passiveBonuses = PassiveAbilityBonuses(comboStepBonus = 0.10f, comboFrenzyEnabled = true)
+        ),
+        SkillNode(
+            id = "cinder_execution",
+            name = "Ashen Executioner",
+            branch = SkillBranch.CINDER,
+            tier = 3,
+            prerequisiteId = "cinder_frenzy",
+            description = "Heavy attacks deal +30% bonus damage to staggered bosses",
+            passiveSummary = "+40% Staggered Target Damage",
+            passiveBonuses = PassiveAbilityBonuses(staggeredDamageBonus = 0.40f),
+            isKeystone = true
+        ),
         // Mist Branch
-        SkillNode("mist_lungs", "Wind-Walker Breath", SkillBranch.MIST, 1, null, "+25 Max Stamina & +18% Stamina Regen"),
-        SkillNode("mist_phantom", "Phantom Step", SkillBranch.MIST, 2, "mist_lungs", "Extends Dodge Roll invulnerability frames (+45%)"),
-        SkillNode("mist_vial", "Crimson Alchemist", SkillBranch.MIST, 3, "mist_phantom", "+1 Crimson Vial charge & +25% heal potency")
+        SkillNode(
+            id = "mist_lungs",
+            name = "Wind-Walker Breath",
+            branch = SkillBranch.MIST,
+            tier = 1,
+            prerequisiteId = null,
+            description = "+25 Max Stamina & +18% Stamina Regen",
+            passiveSummary = "+25 Max Stamina, +18% Stamina Regen",
+            passiveBonuses = PassiveAbilityBonuses(flatStaminaBonus = 25, staminaRegenPercentBonus = 0.18f)
+        ),
+        SkillNode(
+            id = "mist_phantom",
+            name = "Phantom Step",
+            branch = SkillBranch.MIST,
+            tier = 2,
+            prerequisiteId = "mist_lungs",
+            description = "Extends Dodge Roll invulnerability frames (+45%)",
+            passiveSummary = "+130ms Dodge & Dash i-Frames",
+            passiveBonuses = PassiveAbilityBonuses(dodgeIFrameBonusSeconds = 0.13f)
+        ),
+        SkillNode(
+            id = "mist_vial",
+            name = "Crimson Alchemist",
+            branch = SkillBranch.MIST,
+            tier = 3,
+            prerequisiteId = "mist_phantom",
+            description = "+1 Crimson Vial charge & +25% heal potency",
+            passiveSummary = "+1 Crimson Vial, +25% Heal Potency",
+            passiveBonuses = PassiveAbilityBonuses(extraFlaskCharges = 1, flaskHealPercentBonus = 0.25f),
+            isKeystone = true
+        )
     )
 
     val marketItems: List<MarketCatalogItem> = listOf(
@@ -286,6 +458,47 @@ object GameCatalog {
             affectedSkillCount = profile.unlockedSkills.size
         )
     }
+
+    fun computePassiveBonuses(unlockedSkillIds: Collection<String>): PassiveAbilityBonuses {
+        if (unlockedSkillIds.isEmpty()) return PassiveAbilityBonuses()
+        val unlockedSet = unlockedSkillIds.toSet()
+        return skills
+            .asSequence()
+            .filter { it.id in unlockedSet }
+            .fold(PassiveAbilityBonuses()) { acc, node -> acc + node.passiveBonuses }
+    }
+
+    fun nodeStatus(node: SkillNode, profile: UserProfile): SkillNodeStatus {
+        if (node.id in profile.unlockedSkills) return SkillNodeStatus.UNLOCKED
+        val prereqMet = node.prerequisiteId == null || node.prerequisiteId in profile.unlockedSkills
+        return if (prereqMet && profile.skillPoints >= node.costPoints) {
+            SkillNodeStatus.AVAILABLE
+        } else {
+            SkillNodeStatus.LOCKED
+        }
+    }
+
+    fun dependentUnlockedSkillIds(nodeId: String, unlockedSkills: Collection<String>): List<String> {
+        if (nodeId !in unlockedSkills) return emptyList()
+        val unlockedSet = unlockedSkills.toSet()
+        val dependents = mutableListOf<String>()
+        val frontier = mutableSetOf(nodeId)
+        var added = true
+        while (added) {
+            added = false
+            for (candidate in skills) {
+                if (candidate.id in unlockedSet &&
+                    candidate.id !in frontier &&
+                    candidate.prerequisiteId in frontier
+                ) {
+                    frontier.add(candidate.id)
+                    dependents.add(candidate.id)
+                    added = true
+                }
+            }
+        }
+        return dependents
+    }
 }
 
 @Keep
@@ -316,27 +529,30 @@ data class UserProfile(
     fun weaponEnum(): WeaponType = safeEnum(weaponType, WeaponType.GREATSWORD)
     fun preferredWeatherEnum(): PreferredWeather = safeEnum(preferredWeather, PreferredWeather.AUTO)
 
+    fun passiveBonuses(): PassiveAbilityBonuses = GameCatalog.computePassiveBonuses(unlockedSkills)
+
     fun effectiveMaxHealth(): Int {
-        val skillBonus = if ("iron_vitality" in unlockedSkills) 50 else 0
+        val skillBonus = passiveBonuses().flatHealthBonus
         return originEnum().baseHealth + maxHealthBonus.toInt() + (armorLevel.toInt() * 18) + skillBonus
     }
 
     fun effectiveMaxStamina(): Int {
-        val skillBonus = if ("mist_lungs" in unlockedSkills) 25 else 0
+        val skillBonus = passiveBonuses().flatStaminaBonus
         return originEnum().baseStamina + maxStaminaBonus.toInt() + skillBonus
     }
 
     fun effectiveAttackPower(): Int {
         val base = originEnum().baseAttack + (weaponLevel.toInt() * 6) + (level.toInt() * 2)
-        return if ("cinder_edge" in unlockedSkills) (base * 1.12f).toInt() else base
+        val multiplier = passiveBonuses().attackMultiplier
+        return if (multiplier > 1.0f) (base * multiplier).toInt() else base
     }
 
     fun effectivePoise(): Int {
-        val skillBonus = if ("iron_vitality" in unlockedSkills) 10 else 0
+        val skillBonus = passiveBonuses().flatPoiseBonus
         return originEnum().basePoise + (armorLevel.toInt() * 4) + skillBonus
     }
 
-    fun flaskCharges(): Int = if ("mist_vial" in unlockedSkills) 4 else 3
+    fun flaskCharges(): Int = passiveBonuses().totalFlaskCharges
 }
 
 @Keep
@@ -401,3 +617,126 @@ data class CoopBeacon(
     fun originEnum(): OriginClass = safeEnum(originClass, OriginClass.VANGUARD)
     fun weaponEnum(): WeaponType = safeEnum(weaponType, WeaponType.GREATSWORD)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class CloudQuestSnapshot(
+    val questId: String = "",
+    val title: String = "",
+    val objectiveType: String = QuestObjectiveType.SLAY_BOSS.name,
+    val status: String = QuestStatus.ACTIVE.name,
+    val progressValue: Long = 0L,
+    val requiredValue: Long = 1L
+) {
+    fun objectiveEnum(): QuestObjectiveType = safeEnum(objectiveType, QuestObjectiveType.SLAY_BOSS)
+    fun statusEnum(): QuestStatus = safeEnum(status, QuestStatus.ACTIVE)
+
+    fun toFirestoreMap(): Map<String, Any> {
+        val allowedStatus = when (val s = statusEnum()) {
+            QuestStatus.CLAIMED -> QuestStatus.COMPLETED.name
+            else -> s.name
+        }
+        return mapOf(
+            "questId" to questId.take(128).ifBlank { "unknown_quest" },
+            "title" to title.trim().take(80).ifBlank { "Ashen Contract" },
+            "objectiveType" to objectiveEnum().name,
+            "status" to allowedStatus,
+            "progressValue" to progressValue.coerceIn(0L, 50L),
+            "requiredValue" to requiredValue.coerceIn(1L, 50L)
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CloudSyncRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val level: Long = 1L,
+    val embers: Long = 0L,
+    val skillPoints: Long = 0L,
+    val unlockedSkills: List<String> = emptyList(),
+    val activeQuestCount: Long = 0L,
+    val activeQuestStates: List<CloudQuestSnapshot> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class CloudProgressionSnapshot(
+    val userId: String = "",
+    val profile: UserProfile = UserProfile(),
+    val skillPoints: Long = profile.skillPoints,
+    val unlockedSkills: List<String> = profile.unlockedSkills,
+    val quests: List<ProceduralQuest> = emptyList(),
+    val activeQuestStates: List<CloudQuestSnapshot> = emptyList(),
+    val syncedAtMillis: Long = System.currentTimeMillis(),
+    val loadedFromServer: Boolean = false
+) {
+    val activeQuestCount: Int get() = activeQuestStates.size
+}
+
+object CloudProgressionMapper {
+    fun extractActiveQuestSnapshots(quests: List<ProceduralQuest>): List<CloudQuestSnapshot> {
+        return quests
+            .asSequence()
+            .filter { it.id.isNotBlank() && it.statusEnum() != QuestStatus.CLAIMED }
+            .take(30)
+            .map { quest ->
+                CloudQuestSnapshot(
+                    questId = quest.id,
+                    title = quest.title,
+                    objectiveType = quest.objectiveEnum().name,
+                    status = quest.statusEnum().name,
+                    progressValue = quest.progressValue.coerceIn(0L, 50L),
+                    requiredValue = quest.requiredValue.coerceIn(1L, 50L)
+                )
+            }
+            .toList()
+    }
+
+    fun reconcileLoadedProgression(
+        uid: String,
+        profile: UserProfile?,
+        quests: List<ProceduralQuest>,
+        syncRecord: CloudSyncRecord?,
+        loadedFromServer: Boolean = true
+    ): CloudProgressionSnapshot {
+        val baseProfile = profile ?: UserProfile(
+            id = uid,
+            userId = uid,
+            level = syncRecord?.level ?: 1L,
+            embers = syncRecord?.embers ?: 250L,
+            skillPoints = syncRecord?.skillPoints ?: 2L,
+            unlockedSkills = syncRecord?.unlockedSkills ?: emptyList()
+        )
+        val mergedProfile = if (profile == null && syncRecord != null) {
+            baseProfile
+        } else {
+            baseProfile.copy(
+                id = baseProfile.id.ifBlank { uid },
+                userId = baseProfile.userId.ifBlank { uid },
+                skillPoints = baseProfile.skillPoints.coerceIn(0L, 999L),
+                unlockedSkills = baseProfile.unlockedSkills.distinct().take(30)
+            )
+        }
+        val activeSnapshots = if (quests.isNotEmpty()) {
+            extractActiveQuestSnapshots(quests)
+        } else {
+            syncRecord?.activeQuestStates.orEmpty()
+        }
+        val timestampMillis = syncRecord?.updatedAt?.toDate()?.time
+            ?: mergedProfile.updatedAt?.toDate()?.time
+            ?: System.currentTimeMillis()
+        return CloudProgressionSnapshot(
+            userId = uid,
+            profile = mergedProfile,
+            skillPoints = mergedProfile.skillPoints,
+            unlockedSkills = mergedProfile.unlockedSkills,
+            quests = quests,
+            activeQuestStates = activeSnapshots,
+            syncedAtMillis = timestampMillis,
+            loadedFromServer = loadedFromServer
+        )
+    }
+}
+

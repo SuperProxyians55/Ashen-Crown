@@ -301,7 +301,10 @@ fun ArenaScreen(
                 bossPoise = stepped.bossPoise,
                 bossMaxPoise = stepped.bossMaxPoise,
                 bossAiState = stepped.bossState,
-                isPhaseTwo = stepped.bossPhaseTwo
+                isPhaseTwo = stepped.bossPhaseTwo,
+                bossPhase = stepped.bossPhase,
+                bossPattern = stepped.bossPattern,
+                bossPatternTimer = stepped.bossPatternTimer
             )
         }
     }
@@ -680,7 +683,7 @@ fun ArenaScreen(
                 size = Size(112f * bossScale, 24f)
             )
 
-            // Boss Telegraph Warning Ring during WINDUP
+            // Boss Tactical Pattern & Telegraph Warning Aura
             if (state.bossState == BossAIState.WINDUP) {
                 drawCircle(
                     color = CrimsonBlood.copy(alpha = 0.35f),
@@ -695,11 +698,29 @@ fun ArenaScreen(
                     center = Offset(bx, by - 72f * bossScale),
                     style = Stroke(width = 6f)
                 )
+            } else if (state.bossPattern == BossCombatPattern.DEFENSIVE) {
+                drawArc(
+                    color = MistCyan.copy(alpha = 0.65f),
+                    startAngle = if (state.bossFacing > 0f) -75f else 105f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(bx - 66f * bossScale, by - 142f * bossScale),
+                    size = Size(132f * bossScale, 132f * bossScale),
+                    style = Stroke(width = 8f, cap = StrokeCap.Round)
+                )
+            } else if (state.bossPattern == BossCombatPattern.ENRAGED_ASSAULT) {
+                drawCircle(
+                    color = BrightEmber.copy(alpha = 0.28f),
+                    radius = 84f * bossScale,
+                    center = Offset(bx, by - 72f * bossScale),
+                    style = Stroke(width = 4f)
+                )
             }
 
             // Boss Body
             val bossBodyColor = when {
                 state.bossState == BossAIState.STAGGERED -> Color(0xFF544B3A)
+                state.bossPattern == BossCombatPattern.DEFENSIVE -> Color(0xFF1F2D3A)
                 state.bossPhaseTwo -> Color(0xFF42151B)
                 else -> Color(0xFF231F2D)
             }

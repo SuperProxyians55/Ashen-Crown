@@ -132,6 +132,26 @@
         "hostId", "hostName", "originClass", "weaponType", "level",
         "bossId", "weather", "status", "memberUids", "createdAt", "updatedAt"
       ]
+    },
+    "CloudProgressionSync": {
+      "title": "CloudProgressionSync",
+      "description": "Cloud progression save checkpoint storing skill points, unlocked skills, and active quest states.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID of the owner." },
+        "level": { "type": "integer" },
+        "embers": { "type": "integer" },
+        "skillPoints": { "type": "integer" },
+        "unlockedSkills": { "type": "array", "description": "Unlocked skill node IDs." },
+        "activeQuestCount": { "type": "integer" },
+        "activeQuestStates": { "type": "array", "description": "Snapshots of open/active quest states." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "level", "embers", "skillPoints", "unlockedSkills",
+        "activeQuestCount", "activeQuestStates", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -146,6 +166,10 @@
     "/users/{userId}/inventory/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Owner-isolated economy holdings and upgrade materials."
+    },
+    "/users/{userId}/cloud_sync/{slotId}": {
+      "schema": { "$ref": "#/entities/CloudProgressionSync" },
+      "description": "Owner-isolated cloud progression save checkpoints for skill points, unlocked skills, and active quests."
     },
     "/coop_beacons/{beaconId}": {
       "schema": { "$ref": "#/entities/CoopBeacon" },

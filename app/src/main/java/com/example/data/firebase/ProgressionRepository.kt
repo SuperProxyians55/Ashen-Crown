@@ -2,6 +2,9 @@ package com.example.data.firebase
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.CloudProgressionMapper
+import com.example.data.model.CloudProgressionSnapshot
+import com.example.data.model.CloudSyncRecord
 import com.example.data.model.GameCatalog
 import com.example.data.model.InventoryItem
 import com.example.data.model.MarketCatalogItem
@@ -22,6 +25,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -905,10 +909,292 @@ class ProgressionRepository(
         }
     }
 
+    // =========================================================================
+    // Cloud Progression Sync (Save & Load Skill Points, Skills & Active Quests)
+    // =========================================================================
+
+    fun observeCloudSyncSnapshot(userId: String): Flow<CloudSyncRecord?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Authenticated user mismatch." }
+        val path = "users/$uid/cloud_sync/$CLOUD_SYNC_DOC_ID"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("cloud_sync").document(CLOUD_SYNC_DOC_ID)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObject(CloudSyncRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun savePlayerProgression(
+        profile: UserProfile,
+        quests: List<ProceduralQuest>
+    ): Result<CloudProgressionSnapshot> {
+        var docPath = "users/unauthenticated/cloud_sync/$CLOUD_SYNC_DOC_ID"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            val syncRef = userRef.collection("cloud_sync").document(CLOUD_SYNC_DOC_ID)
+            val questsCollection = userRef.collection("quests")
+            docPath = syncRef.path
+
+            val sanitizedSkills = profile.unlockedSkills
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it.length <= 64 }
+                .distinct()
+                .take(30)
+                .toList()
+            val sanitizedBosses = profile.defeatedBosses
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it.length <= 64 }
+                .distinct()
+                .take(20)
+                .toList()
+            val sanitizedLevel = profile.level.coerceIn(1L, 999L)
+            val sanitizedEmbers = profile.embers.coerceIn(0L, 100000000L)
+            val sanitizedSkillPoints = profile.skillPoints.coerceIn(0L, 999L)
+            val sanitizedWeaponLevel = profile.weaponLevel.coerceIn(0L, 10L)
+            val sanitizedArmorLevel = profile.armorLevel.coerceIn(0L, 10L)
+            val sanitizedHealthBonus = profile.maxHealthBonus.coerceIn(0L, 5000L)
+            val sanitizedStaminaBonus = profile.maxStaminaBonus.coerceIn(0L, 1000L)
+            val sanitizedBestCombo = profile.bestCombo.coerceIn(1L, 999L)
+            val sanitizedKills = profile.totalBossKills.coerceIn(0L, 100000L)
+            val sanitizedName = profile.knightName.trim().take(24).ifBlank { "Ashen Wanderer" }
+
+            val activeQuestSnapshots = CloudProgressionMapper.extractActiveQuestSnapshots(quests)
+            val activeQuestMaps = activeQuestSnapshots.map { it.toFirestoreMap() }
+
+            val userSnap = userRef.get().await()
+            val syncSnap = syncRef.get().await()
+
+            db.runBatch { batch ->
+                if (!userSnap.exists()) {
+                    batch.set(
+                        userRef,
+                        mapOf(
+                            "userId" to uid,
+                            "knightName" to sanitizedName,
+                            "originClass" to profile.originEnum().name,
+                            "weaponType" to profile.weaponEnum().name,
+                            "armorColorHex" to profile.armorColorHex.take(9).ifBlank { "#3A3644" },
+                            "level" to sanitizedLevel,
+                            "embers" to sanitizedEmbers,
+                            "skillPoints" to sanitizedSkillPoints,
+                            "weaponLevel" to sanitizedWeaponLevel,
+                            "armorLevel" to sanitizedArmorLevel,
+                            "maxHealthBonus" to sanitizedHealthBonus,
+                            "maxStaminaBonus" to sanitizedStaminaBonus,
+                            "unlockedSkills" to sanitizedSkills,
+                            "defeatedBosses" to sanitizedBosses,
+                            "bestCombo" to sanitizedBestCombo,
+                            "totalBossKills" to sanitizedKills,
+                            "preferredWeather" to profile.preferredWeatherEnum().name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.update(
+                        userRef,
+                        mapOf(
+                            "level" to sanitizedLevel,
+                            "embers" to sanitizedEmbers,
+                            "skillPoints" to sanitizedSkillPoints,
+                            "weaponLevel" to sanitizedWeaponLevel,
+                            "armorLevel" to sanitizedArmorLevel,
+                            "maxHealthBonus" to sanitizedHealthBonus,
+                            "maxStaminaBonus" to sanitizedStaminaBonus,
+                            "unlockedSkills" to sanitizedSkills,
+                            "defeatedBosses" to sanitizedBosses,
+                            "bestCombo" to sanitizedBestCombo,
+                            "totalBossKills" to sanitizedKills,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                quests.asSequence()
+                    .filter { it.id.isNotBlank() && it.statusEnum() != QuestStatus.CLAIMED }
+                    .take(30)
+                    .forEach { quest ->
+                        val questRef = questsCollection.document(quest.id)
+                        val clampedProgress = quest.progressValue.coerceIn(0L, 50L)
+                        val statusName = quest.statusEnum().name
+                        if (quest.createdAt != null) {
+                            batch.update(
+                                questRef,
+                                mapOf(
+                                    "progressValue" to clampedProgress,
+                                    "status" to statusName,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        } else if (quest.statusEnum() == QuestStatus.AVAILABLE || quest.statusEnum() == QuestStatus.ACTIVE) {
+                            batch.set(
+                                questRef,
+                                mapOf(
+                                    "userId" to uid,
+                                    "title" to quest.title.trim().take(80).ifBlank { "Ashen Contract" },
+                                    "region" to quest.region.trim().take(40).ifBlank { "Ashfall Keep" },
+                                    "weather" to quest.weatherEnum().name,
+                                    "targetBossId" to quest.targetBossId.trim().take(40).ifBlank { "vaelor_warden" },
+                                    "objectiveType" to quest.objectiveEnum().name,
+                                    "requiredValue" to quest.requiredValue.coerceIn(1L, 50L),
+                                    "progressValue" to clampedProgress,
+                                    "rewardEmbers" to quest.rewardEmbers.coerceIn(10L, 50000L),
+                                    "status" to statusName,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+
+                if (!syncSnap.exists()) {
+                    batch.set(
+                        syncRef,
+                        mapOf(
+                            "userId" to uid,
+                            "level" to sanitizedLevel,
+                            "embers" to sanitizedEmbers,
+                            "skillPoints" to sanitizedSkillPoints,
+                            "unlockedSkills" to sanitizedSkills,
+                            "activeQuestCount" to activeQuestMaps.size.toLong(),
+                            "activeQuestStates" to activeQuestMaps,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.update(
+                        syncRef,
+                        mapOf(
+                            "level" to sanitizedLevel,
+                            "embers" to sanitizedEmbers,
+                            "skillPoints" to sanitizedSkillPoints,
+                            "unlockedSkills" to sanitizedSkills,
+                            "activeQuestCount" to activeQuestMaps.size.toLong(),
+                            "activeQuestStates" to activeQuestMaps,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+
+            val syncedProfile = profile.copy(
+                id = uid,
+                userId = uid,
+                knightName = sanitizedName,
+                level = sanitizedLevel,
+                embers = sanitizedEmbers,
+                skillPoints = sanitizedSkillPoints,
+                weaponLevel = sanitizedWeaponLevel,
+                armorLevel = sanitizedArmorLevel,
+                maxHealthBonus = sanitizedHealthBonus,
+                maxStaminaBonus = sanitizedStaminaBonus,
+                unlockedSkills = sanitizedSkills,
+                defeatedBosses = sanitizedBosses,
+                bestCombo = sanitizedBestCombo,
+                totalBossKills = sanitizedKills
+            )
+
+            Result.success(
+                CloudProgressionSnapshot(
+                    userId = uid,
+                    profile = syncedProfile,
+                    skillPoints = sanitizedSkillPoints,
+                    unlockedSkills = sanitizedSkills,
+                    quests = quests,
+                    activeQuestStates = activeQuestSnapshots,
+                    syncedAtMillis = System.currentTimeMillis(),
+                    loadedFromServer = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadPlayerProgression(
+        userId: String,
+        source: Source = Source.SERVER
+    ): Result<CloudProgressionSnapshot> {
+        var docPath = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Authenticated user mismatch." }
+            val userRef = db.collection("users").document(uid)
+            val questsRef = userRef.collection("quests")
+            val syncRef = userRef.collection("cloud_sync").document(CLOUD_SYNC_DOC_ID)
+
+            docPath = userRef.path
+            val userSnap = userRef.get(source).await()
+            val loadedProfile = userSnap.toObject(
+                UserProfile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+
+            docPath = questsRef.path
+            val questsSnap = questsRef.get(source).await()
+            val loadedQuests = questsSnap
+                .toObjects(ProceduralQuest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(
+                    compareBy<ProceduralQuest>(
+                        { questSortPriority(it.statusEnum()) },
+                        { -(it.createdAt?.toDate()?.time ?: Long.MAX_VALUE) },
+                        { it.id }
+                    )
+                )
+
+            docPath = syncRef.path
+            val syncSnap = syncRef.get(source).await()
+            val syncRecord = syncSnap.toObject(
+                CloudSyncRecord::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+
+            Result.success(
+                CloudProgressionMapper.reconcileLoadedProgression(
+                    uid = uid,
+                    profile = loadedProfile,
+                    quests = loadedQuests,
+                    syncRecord = syncRecord,
+                    loadedFromServer = source == Source.SERVER
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun questSortPriority(status: QuestStatus): Int = when (status) {
         QuestStatus.COMPLETED -> 0
         QuestStatus.ACTIVE -> 1
         QuestStatus.AVAILABLE -> 2
         QuestStatus.CLAIMED -> 3
+    }
+
+    companion object {
+        const val CLOUD_SYNC_DOC_ID = "primary"
     }
 }
