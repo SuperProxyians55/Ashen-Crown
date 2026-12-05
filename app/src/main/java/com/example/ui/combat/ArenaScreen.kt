@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.toColorInt
 import com.example.data.model.BossDefinition
 import com.example.data.model.UserProfile
 import com.example.data.model.WeaponType
@@ -332,7 +333,7 @@ fun ArenaScreen(
     }
 
     val armorColor = remember(profile.armorColorHex) {
-        runCatching { Color(android.graphics.Color.parseColor(profile.armorColorHex)) }
+        runCatching { Color(profile.armorColorHex.toColorInt()) }
             .getOrDefault(Color(0xFF3A3644))
     }
 

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.toColorInt
 import com.example.data.model.GameCatalog
 import com.example.data.model.OriginClass
 import com.example.data.model.PreferredWeather
@@ -91,7 +92,7 @@ fun CharacterScreen(
     var selectedWeather by remember(profile.preferredWeather) { mutableStateOf(profile.preferredWeatherEnum()) }
 
     val parsedArmorColor = remember(selectedColor) {
-        runCatching { Color(android.graphics.Color.parseColor(selectedColor)) }
+        runCatching { Color(selectedColor.toColorInt()) }
             .getOrDefault(Color(0xFF3A3644))
     }
 
@@ -374,7 +375,7 @@ fun CharacterScreen(
                         Text("Armor Enamel", style = MaterialTheme.typography.titleMedium, color = TarnishedGold)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             GameCatalog.armorColors.forEach { (hex, _) ->
-                                val swatchColor = Color(android.graphics.Color.parseColor(hex))
+                                val swatchColor = Color(hex.toColorInt())
                                 val isSelected = selectedColor == hex
                                 Box(
                                     contentAlignment = Alignment.Center,
