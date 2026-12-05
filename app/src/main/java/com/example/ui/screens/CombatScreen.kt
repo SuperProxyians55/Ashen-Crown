@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -86,10 +84,15 @@ import com.example.ui.theme.StormIndigo
 import com.example.ui.theme.TarnishedGold
 import com.example.audio.AudioCue
 import com.example.audio.SoundManager
+import com.example.ui.combat.CombatGameState
+import com.example.ui.combat.CombatManager
+import com.example.ui.combat.CombatPhase
 import com.example.ui.combat.CombatTextType
 import com.example.ui.combat.ComboState
 import com.example.ui.combat.FloatingCombatTextOverlay
 import com.example.ui.combat.FloatingDamageText
+import com.example.ui.combat.StaminaBarComponent
+import com.example.ui.viewmodel.BossViewModel
 import com.example.ui.viewmodel.CombatActionType
 import com.example.ui.viewmodel.StaminaState
 import com.example.ui.viewmodel.StaminaViewModel
@@ -112,6 +115,13 @@ fun CombatScreen(
 ) {
     val staminaState by staminaViewModel.staminaState.collectAsStateWithLifecycle()
     val comboState by staminaViewModel.comboState.collectAsStateWithLifecycle()
+    val drillBossViewModel = remember { BossViewModel() }
+    val combatManager = remember(staminaViewModel, drillBossViewModel) {
+        CombatManager(staminaViewModel = staminaViewModel, bossViewModel = drillBossViewModel).apply {
+            bindEncounterState(profile, GameCatalog.bosses.first(), activeWeather)
+        }
+    }
+    val combatGameState by combatManager.gameState.collectAsStateWithLifecycle()
     val activeSummonedBeacon = myBeacons.firstOrNull { it.statusEnum() == BeaconStatus.SUMMONED }
     var drillFloatingTexts by remember { mutableStateOf(listOf<FloatingDamageText>()) }
     var nextDrillTextId by remember { mutableLongStateOf(1L) }
@@ -229,98 +239,101 @@ fun CombatScreen(
             // Live Stamina Readiness & Combo Chain Drill
             item {
                 StaminaReadinessCard(
+                    staminaViewModel = staminaViewModel,
                     staminaState = staminaState,
                     comboState = comboState,
+                    combatGameState = combatGameState,
+                    onResetDrillTarget = {
+                        combatManager.bindEncounterState(profile, GameCatalog.bosses.first(), activeWeather)
+                    },
                     onPerformAction = { action ->
-                        val executed = when (action) {
-                            CombatActionType.LIGHT_ATTACK, CombatActionType.HEAVY_ATTACK -> staminaViewModel.performComboAttack(action)
-                            CombatActionType.DASH -> staminaViewModel.performDash()
-                            else -> staminaViewModel.consumeStamina(action)
-                        }
-                        if (executed) {
-                            val currentCombo = staminaViewModel.comboState.value
-                            val baseDmg = (profile.effectiveAttackPower() * currentCombo.damageMultiplier).toInt().coerceAtLeast(12)
-                            when (action) {
-                                CombatActionType.LIGHT_ATTACK -> {
-                                    soundManager?.playCue(AudioCue.LIGHT_ATTACK)
-                                    val isCrit = currentCombo.damageMultiplier >= 1.75f
-                                    val text = if (isCrit) "CRIT! ${(baseDmg * 1.45f).toInt()}" else "$baseDmg"
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 500f + (Random.nextFloat() - 0.5f) * 60f,
-                                        y = 0.28f,
-                                        text = text,
-                                        isCritical = isCrit,
-                                        isPlayerHit = false,
-                                        textType = if (isCrit) CombatTextType.CRITICAL_HIT else CombatTextType.DAMAGE
-                                    )).takeLast(6)
-                                }
-                                CombatActionType.HEAVY_ATTACK -> {
-                                    soundManager?.playCue(AudioCue.HEAVY_ATTACK)
-                                    val critDmg = ((baseDmg * 1.85f) * 1.45f).toInt()
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 500f + (Random.nextFloat() - 0.5f) * 60f,
-                                        y = 0.26f,
-                                        text = "CRIT! $critDmg",
-                                        isCritical = true,
-                                        isPlayerHit = false,
-                                        textType = CombatTextType.CRITICAL_HIT
-                                    )).takeLast(6)
-                                }
-                                CombatActionType.DASH -> {
-                                    soundManager?.playCue(AudioCue.DODGE_ROLL)
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 440f,
-                                        y = 0.32f,
-                                        text = "DASH EVADE!",
-                                        isCritical = false,
-                                        isPlayerHit = false,
-                                        textType = CombatTextType.EVADED
-                                    )).takeLast(6)
-                                }
-                                CombatActionType.DODGE_ROLL -> {
-                                    soundManager?.playCue(AudioCue.DODGE_ROLL)
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 440f,
-                                        y = 0.32f,
-                                        text = "DODGED!",
-                                        isCritical = false,
-                                        isPlayerHit = false,
-                                        textType = CombatTextType.EVADED
-                                    )).takeLast(6)
-                                }
-                                CombatActionType.GUARD_BLOCK -> {
-                                    soundManager?.playCue(AudioCue.GUARD_PARRY)
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 460f,
-                                        y = 0.30f,
-                                        text = "BLOCKED!",
-                                        isCritical = false,
-                                        isPlayerHit = false,
-                                        textType = CombatTextType.BLOCKED
-                                    )).takeLast(6)
-                                }
-                                CombatActionType.PARRY -> {
-                                    soundManager?.playCue(AudioCue.GUARD_PARRY)
-                                    drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
-                                        id = nextDrillTextId++,
-                                        x = 460f,
-                                        y = 0.30f,
-                                        text = "PARRY!",
-                                        isCritical = false,
-                                        isPlayerHit = false,
-                                        textType = CombatTextType.PARRY
-                                    )).takeLast(6)
+                        if (action == CombatActionType.LIGHT_ATTACK || action == CombatActionType.HEAVY_ATTACK) {
+                            if (combatGameState.phase == CombatPhase.VICTORY) {
+                                combatManager.bindEncounterState(profile, GameCatalog.bosses.first(), activeWeather)
+                            }
+                            val result = combatManager.executeAttack(action, profile, activeWeather)
+                            val dmgResult = result.damageResult
+                            if (result.executed && dmgResult != null) {
+                                soundManager?.playCue(
+                                    if (action == CombatActionType.HEAVY_ATTACK) AudioCue.HEAVY_ATTACK else AudioCue.LIGHT_ATTACK
+                                )
+                                val dmgInt = dmgResult.finalDamage.toInt()
+                                val text = if (dmgResult.isCritical) "CRIT! $dmgInt" else "$dmgInt"
+                                drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                    id = nextDrillTextId++,
+                                    x = 500f + (Random.nextFloat() - 0.5f) * 60f,
+                                    y = if (action == CombatActionType.HEAVY_ATTACK) 0.26f else 0.28f,
+                                    text = text,
+                                    isCritical = dmgResult.isCritical,
+                                    isPlayerHit = false,
+                                    textType = if (dmgResult.isCritical) CombatTextType.CRITICAL_HIT else CombatTextType.DAMAGE
+                                )).takeLast(6)
+                            }
+                        } else {
+                            val executed = combatManager.executeDefensiveAction(action)
+                            if (executed) {
+                                when (action) {
+                                    CombatActionType.DASH -> {
+                                        soundManager?.playCue(AudioCue.DODGE_ROLL)
+                                        drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                            id = nextDrillTextId++,
+                                            x = 440f,
+                                            y = 0.32f,
+                                            text = "DASH EVADE!",
+                                            isCritical = false,
+                                            isPlayerHit = false,
+                                            textType = CombatTextType.EVADED
+                                        )).takeLast(6)
+                                    }
+                                    CombatActionType.DODGE_ROLL -> {
+                                        soundManager?.playCue(AudioCue.DODGE_ROLL)
+                                        drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                            id = nextDrillTextId++,
+                                            x = 440f,
+                                            y = 0.32f,
+                                            text = "DODGED!",
+                                            isCritical = false,
+                                            isPlayerHit = false,
+                                            textType = CombatTextType.EVADED
+                                        )).takeLast(6)
+                                    }
+                                    CombatActionType.GUARD_BLOCK -> {
+                                        soundManager?.playCue(AudioCue.GUARD_PARRY)
+                                        drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                            id = nextDrillTextId++,
+                                            x = 460f,
+                                            y = 0.30f,
+                                            text = "BLOCKED!",
+                                            isCritical = false,
+                                            isPlayerHit = false,
+                                            textType = CombatTextType.BLOCKED
+                                        )).takeLast(6)
+                                    }
+                                    CombatActionType.PARRY -> {
+                                        soundManager?.playCue(AudioCue.GUARD_PARRY)
+                                        drillFloatingTexts = (drillFloatingTexts + FloatingDamageText(
+                                            id = nextDrillTextId++,
+                                            x = 460f,
+                                            y = 0.30f,
+                                            text = "PARRY!",
+                                            isCritical = false,
+                                            isPlayerHit = false,
+                                            textType = CombatTextType.PARRY
+                                        )).takeLast(6)
+                                    }
+                                    else -> Unit
                                 }
                             }
                         }
                     },
-                    onToggleGuard = { staminaViewModel.setGuardActive(!staminaState.isGuardActive) },
-                    onBreakCombo = { staminaViewModel.breakCombo() }
+                    onToggleGuard = {
+                        staminaViewModel.setGuardActive(!staminaState.isGuardActive)
+                        combatManager.syncSnapshot()
+                    },
+                    onBreakCombo = {
+                        staminaViewModel.breakCombo()
+                        combatManager.syncSnapshot()
+                    }
                 )
             }
 
@@ -444,17 +457,15 @@ fun CombatScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StaminaReadinessCard(
+    staminaViewModel: StaminaViewModel,
     staminaState: StaminaState,
     comboState: ComboState,
+    combatGameState: CombatGameState,
+    onResetDrillTarget: () -> Unit,
     onPerformAction: (CombatActionType) -> Unit,
     onToggleGuard: () -> Unit,
     onBreakCombo: () -> Unit
 ) {
-    val animatedProgress by animateFloatAsState(
-        targetValue = staminaState.progress,
-        animationSpec = spring(stiffness = 500f),
-        label = "stamina_bar_progress"
-    )
     val barColor = when {
         staminaState.isExhausted -> PoiseAmber
         staminaState.isGuardActive -> StormIndigo
@@ -504,15 +515,13 @@ private fun StaminaReadinessCard(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .testTag("combat_stamina_bar"),
-                color = barColor,
-                trackColor = IronSurface
+            StaminaBarComponent(
+                staminaViewModel = staminaViewModel,
+                showHeaderRow = false,
+                barHeight = 11.dp,
+                containerTag = "combat_stamina_component",
+                barTag = "combat_stamina_bar",
+                statusTag = "combat_stamina_status"
             )
 
             // Live Combo Chain Readout
@@ -601,6 +610,36 @@ private fun StaminaReadinessCard(
                             color = BrightEmber,
                             trackColor = ObsidianBg
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${combatGameState.bossName}: ${combatGameState.bossHp.toInt()}/${combatGameState.bossMaxHp.toInt()} HP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (combatGameState.isBossDefeated) TarnishedGold else AshenBone,
+                            modifier = Modifier.testTag("drill_target_hp")
+                        )
+                        Text(
+                            text = "Last: ${combatGameState.lastAttackDamage.toInt()} • Total: ${combatGameState.totalDamageDealt.toInt()} DMG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedParchment,
+                            modifier = Modifier.testTag("drill_damage_readout")
+                        )
+                    }
+                    if (combatGameState.isBossDefeated) {
+                        OutlinedButton(
+                            onClick = onResetDrillTarget,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("drill_reset_target")
+                        ) {
+                            Text("Respawn Practice Warden", color = TarnishedGold)
+                        }
                     }
                 }
             }

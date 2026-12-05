@@ -1,7 +1,6 @@
 package com.example.ui.combat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -150,21 +149,6 @@ fun CombatHudOverlayContent(
         targetValue = if (playerMaxHp > 0f) (playerHp / playerMaxHp).coerceIn(0f, 1f) else 0f,
         animationSpec = tween(durationMillis = 120),
         label = "hud_hp_progress"
-    )
-    val animatedStaminaProgress by animateFloatAsState(
-        targetValue = staminaState.progress,
-        animationSpec = spring(stiffness = 600f),
-        label = "hud_stamina_progress"
-    )
-    val staminaColor by animateColorAsState(
-        targetValue = when {
-            staminaState.isInvulnerable -> BrightEmber
-            staminaState.isExhausted -> PoiseAmber
-            staminaState.isGuardActive -> StormIndigo
-            else -> StaminaEmerald
-        },
-        animationSpec = tween(durationMillis = 180),
-        label = "hud_stamina_color"
     )
 
     val weatherPalette = weatherState.themePalette
@@ -419,48 +403,13 @@ fun CombatHudOverlayContent(
                         trackColor = IronSurface
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when {
-                                staminaState.isInvulnerable -> "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()} • INVULNERABLE"
-                                staminaState.isExhausted -> "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()} • EXHAUSTED"
-                                else -> "STAMINA ${staminaState.currentStamina.toInt()}/${staminaState.maxStamina.toInt()}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                staminaState.isInvulnerable -> BrightEmber
-                                staminaState.isExhausted -> PoiseAmber
-                                else -> MutedParchment
-                            },
-                            modifier = Modifier.testTag("hud_stamina_text")
-                        )
-                        val regenStatus = when {
-                            parryWindowActive -> "PARRY ACTIVE"
-                            staminaState.isInvulnerable -> "I-FRAMES"
-                            staminaState.isExhausted -> "RECOVERING"
-                            staminaState.regenDelayRemaining > 0f -> String.format(Locale.US, "DELAY %.1fs", staminaState.regenDelayRemaining)
-                            staminaState.isRegenerating -> String.format(Locale.US, "+%.0f/s", staminaState.effectiveRegenPerSecond)
-                            else -> "READY"
-                        }
-                        Text(
-                            text = regenStatus,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (parryWindowActive) TarnishedGold else staminaColor
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { animatedStaminaProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .testTag("hud_stamina_bar"),
-                        color = staminaColor,
-                        trackColor = IronSurface
+                    StaminaBarDisplay(
+                        staminaState = staminaState,
+                        parryWindowActive = parryWindowActive,
+                        barHeight = 9.dp,
+                        textTag = "hud_stamina_text",
+                        barTag = "hud_stamina_bar",
+                        statusTag = "hud_stamina_status"
                     )
                 }
 

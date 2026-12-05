@@ -417,26 +417,19 @@ object CombatEngine {
                     val dist = abs(s.bossX - pX)
                     if (dist <= reach + 36f) {
                         val isHeavy = s.actionState == PlayerActionState.HEAVY_ATTACK
-                        val baseAtk = profile.effectiveAttackPower().toFloat()
-                        val weaponFactor = if (isHeavy) profile.weaponEnum().heavyDamageFactor else profile.weaponEnum().lightDamageFactor
-                        val staggerBonus = if (s.bossState == BossAIState.STAGGERED) {
-                            if ("cinder_execution" in profile.unlockedSkills) 1.95f else 1.55f
-                        } else 1.0f
-                        val weatherHeavyBonus = if (isHeavy && weather == WeatherType.THUNDERSTORM) 1.18f else weather.damageMult
-                        val dmg = (baseAtk * weaponFactor * s.comboMultiplier * staggerBonus * weatherHeavyBonus).coerceAtLeast(10f)
-
+                        val atkAction = if (isHeavy) CombatActionType.HEAVY_ATTACK else CombatActionType.LIGHT_ATTACK
                         val isCounterAttack = s.counterWindowTimer > 0f
-                        val counterMult = if (isCounterAttack) {
-                            if ("iron_riposte" in profile.unlockedSkills) 2.45f else 2.15f
-                        } else 1.0f
-
-                        val isStaggerCrit = s.bossState == BossAIState.STAGGERED
-                        val isComboCrit = s.comboMultiplier >= 1.75f
-                        val isCrit = isCounterAttack || isHeavy || isStaggerCrit || isComboCrit
-                        val critMultiplier = if (isCrit) 1.35f else 1.0f
-                        val finalDmg = (dmg * counterMult * critMultiplier).coerceAtLeast(10f)
-
-                        val poiseDmg = profile.weaponEnum().poiseDamage * (if (isHeavy) 1.65f else 0.75f) * (if (isCounterAttack) 1.5f else 1.0f)
+                        val dmgResult = CombatManager.calculateAttackDamage(
+                            profile = profile,
+                            action = atkAction,
+                            comboMultiplier = s.comboMultiplier,
+                            weather = weather,
+                            isTargetStaggered = s.bossState == BossAIState.STAGGERED,
+                            isCounterAttack = isCounterAttack
+                        )
+                        val isCrit = dmgResult.isCritical
+                        val finalDmg = dmgResult.finalDamage
+                        val poiseDmg = dmgResult.poiseDamage
                         val newBossHp = max(0f, s.bossHp - finalDmg)
                         var newBossPoise = max(0f, s.bossPoise - poiseDmg)
                         var nextBossState = s.bossState
@@ -461,7 +454,6 @@ object CombatEngine {
                         }
                         val nextDecay = if (externalCombo) s.comboDecayTimer else 4.2f
                         val nextPeak = max(s.peakComboReached, nextCombo.toInt())
-                        val atkAction = if (isHeavy) CombatActionType.HEAVY_ATTACK else CombatActionType.LIGHT_ATTACK
 
                         s = s.copy(
                             bossHp = newBossHp,
